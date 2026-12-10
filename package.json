@@ -1,0 +1,7 @@
+{
+  "name": "crazysheep",
+  "version": "3.0.0",
+  "private": true,
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" }
+}
