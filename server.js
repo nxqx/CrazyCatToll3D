@@ -6,11 +6,22 @@ const PORT=+process.env.PORT||3000,DIR=__dirname;
 const BT=[9,9,6,3,2,2,1,0];            // bots by number of human players (index = humans, 7+ = 0)
 const ROUND=180,COUNT=5,OVER=7;        // 3 min rounds, 5 s warm-up, 7 s results screen
 const ZONE_T0=40,ZONE_T1=150,ZONE_MIN=26;          // the storm starts closing at 0:40 and is at its smallest at 2:30
-const CHESTS=10,CH_RESPAWN=30,TOKEN_ODDS=17000;    // chests per map, seconds until a smashed chest is back, 1-in-N sprite token
+const CHESTS=5,CH_RESPAWN=75,LOOT=.6,TOKEN_ODDS=1750;   // chests per map (rare), seconds until a smashed chest is back, chance a chest holds a boost, 1-in-N PIRATESHOPACCESS token
 const ITEMS=['','NITRO','IRON','HEAVY','MINE','SHOCK'],IW=[0,28,22,18,18,14];   // item ids and loot weights
-const THEMES=['farm','snow','desert','night'];
+const THEMES=['snow','night'];                        // both snowy
 const BOTN=['Dolly','Shaun','Lambchop','Woolly','Baaarbara','Ramsey','Fluffy','Mutton','Ewan','Cotton','Ziggy','Nimbus'];
-const ZERO=Object.freeze({f:0,s:0,b:0,d:0});
+const ZERO=Object.freeze({f:0,s:0,b:0});
+const STORM_MAX=10;                       // seconds you can sit outside the storm before you tip over for good
+const FREE_CD=[0,6,9,11,2,5];             // PIRATESHOPACCESS: every boost is free, only a short cooldown each (s)
+const ADMIN_USER=process.env.ADMIN_USER||'nxqx',ADMIN_PASS=process.env.ADMIN_PASS||'adminpanel';   // override with env vars ADMIN_USER / ADMIN_PASS
+// PIRATESHOPACCESS tokens are signed by the server (secret kept in .secret) so nobody can just type one in
+const safeEq=(a,b)=>{a=Buffer.from(String(a));b=Buffer.from(String(b));return a.length===b.length&&crypto.timingSafeEqual(a,b)};
+const SECRET=(()=>{const f=path.join(DIR,'.secret');
+  try{const t=fs.readFileSync(f,'utf8').trim();if(t)return t}catch(e){}
+  const t=crypto.randomBytes(24).toString('hex');try{fs.writeFileSync(f,t,{mode:0o600})}catch(e){}return t})();
+const sign=n=>crypto.createHmac('sha256',SECRET).update('pirateshopaccess:'+n).digest('hex').slice(0,24);
+const mkPirate=()=>{const n=crypto.randomBytes(6).toString('hex');return 'pirateshopaccess.'+n+'.'+sign(n)};
+function okPirate(t){const p=String(t||'').split('.');return p.length===3&&p[0]==='pirateshopaccess'&&/^[0-9a-f]{12}$/.test(p[1])&&safeEq(p[2],sign(p[1]))}
 process.on('uncaughtException',e=>console.error('Error:',e.stack||e));
 
 // ---------- http: only these files are ever served ----------
@@ -38,7 +49,7 @@ srv.on('upgrade',(req,sock)=>{
   sock.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+
     crypto.createHash('sha1').update(key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')+'\r\n\r\n');
   sock.setNoDelay(true);sock.setKeepAlive(true,20000);
-  const c={sock,id:nextCid++,name:'',ready:false,gold:false,wins:0,lastBaa:0,sheep:null,started:false,droned:false,q:[],in:ZERO,ack:0,lastIn:0,buf:Buffer.alloc(0)};
+  const c={sock,id:nextCid++,name:'',ready:false,gold:false,pirate:false,admin:false,aw:false,ip:String(req.headers['x-forwarded-for']||req.socket.remoteAddress||'').split(',')[0].trim(),wins:0,lastBaa:0,sheep:null,started:false,droned:false,q:[],in:ZERO,ack:0,lastIn:0,buf:Buffer.alloc(0)};
   clients.add(c);
   sock.on('data',d=>{c.buf=Buffer.concat([c.buf,d]);if(c.buf.length>65536)return sock.destroy();parse(c)});
   sock.on('close',()=>drop(c));sock.on('error',()=>drop(c));
@@ -68,19 +79,19 @@ function drop(c){
 
 // ---------- world: a fresh random map + theme every round ----------
 let seed=11;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
-let W={rocks:[],fences:[],chests:[],zones:[],pads:[],theme:'farm',lock:true};
+let W={rocks:[],fences:[],chests:[],zones:[],pads:[],theme:'snow',lock:true};
 let sheep=[],drones=[],mines=[],state='idle',stT=0,roundT=0,sid=1,mid=1,tn=0,rn=0,bn=0,zr=R,stormMsg=false;
 const r1=x=>Math.round(x*10)/10,r2=x=>Math.round(x*100)/100,r3=x=>Math.round(x*1000)/1000;
 function genWorld(prev){
   seed=(rn*7919+104729)%2147483646+1;
-  const th=THEMES[(THEMES.indexOf(prev.theme)+1+((rnd()*3)|0))%4];     // never the same theme twice in a row
+  const th=THEMES[(rnd()*2)|0];
   const w={rocks:[],fences:[],chests:[],zones:[],pads:[],theme:th,lock:true},f1=v=>+v.toFixed(1);
-  for(let i=0;i<28;i++){const a=rnd()*6.283,d=16+rnd()*(R-32);w.rocks.push([f1(Math.cos(a)*d),f1(Math.sin(a)*d),f1(2.2+rnd()*2.4)])}
-  for(let i=0;i<30;i++){const a=rnd()*6.283,d=14+rnd()*(R-34),o=rnd()*3.14,l=7+rnd()*9,cx=Math.cos(a)*d,cz=Math.sin(a)*d,dx=Math.cos(o)*l,dz=Math.sin(o)*l;
+  // no giant rocks any more: fences only
+  for(let i=0;i<20;i++){const a=rnd()*6.283,d=14+rnd()*(R-34),o=rnd()*3.14,l=7+rnd()*9,cx=Math.cos(a)*d,cz=Math.sin(a)*d,dx=Math.cos(o)*l,dz=Math.sin(o)*l;
     w.fences.push([cx-dx,cz-dz,cx+dx,cz+dz].map(f1))}
   const free=(x,z,m)=>!(w.rocks.some(r=>Math.hypot(x-r[0],z-r[1])<r[2]+m)||w.fences.some(f=>{const p=segPt(x,z,f);return Math.hypot(x-p[0],z-p[1])<m}));
   for(let k=0;k<6;k++){const a=rnd()*6.283,d=8+rnd()*(R-40),r=6+rnd()*5;
-    const ty=th==='snow'?(rnd()<.65?1:0):th==='night'?(rnd()<.4?1:0):0;        // 0 mud (slow), 1 ice (slippery)
+    const ty=rnd()<.55?1:0;                                                       // 0 slush (slow), 1 ice (slippery)
     w.zones.push([f1(Math.cos(a)*d),f1(Math.sin(a)*d),f1(r),ty])}
   for(let k=0;k<500&&w.pads.length<6;k++){const a=rnd()*6.283,d=10+rnd()*(R-35),x=Math.cos(a)*d,z=Math.sin(a)*d;
     if(!free(x,z,5)||w.pads.some(p=>Math.hypot(x-p[0],z-p[1])<24))continue;w.pads.push([f1(x),f1(z),+(rnd()*6.283).toFixed(2)])}
@@ -104,8 +115,8 @@ function spawn(){let x=0,z=0;
 function addSheep(c){
   const id=sid++,[x,z]=spawn();
   const s={id,c,human:!!c,name:c?c.name:BOTN[bn++%BOTN.length],hue:Math.random(),x,z,vx:0,vz:0,yaw:Math.atan2(-x,-z)+(Math.random()-.5),
-    tx:0,tz:0,wx:0,wz:0,run:0,dash:0,dcd:0,nitro:0,iron:0,heavy:0,item:0,k:0,lastBy:0,lastAt:0,hc:0,stT:0,dead:false,in:ZERO};
-  if(c){c.sheep=s;c.started=true;c.q=[];c.in=ZERO;send(c,{t:'you',id})}
+    tx:0,tz:0,wx:0,wz:0,run:0,nitro:0,iron:0,heavy:0,inv:[0,0,0,0,0,0],fcd:[0,0,0,0,0,0],spd:1,frz:0,god:0,k:0,lastBy:0,lastAt:0,hc:0,stT:0,dead:false,in:ZERO};
+  if(c){c.sheep=s;c.started=true;c.q=[];c.in=ZERO;send(c,{t:'you',id});sendInv(s)}
   sheep.push(s);return s;
 }
 function fillBots(){sheep=sheep.filter(s=>s.human);for(let i=BT[Math.min(sheep.length,7)];i>0;i--)addSheep(null);roster()}
@@ -116,36 +127,39 @@ function startRound(){
 }
 function onMsg(c,m){
   if(m.t==='hello'&&!c.ready){
-    c.name=String(m.name||'').replace(/[^\w .\-]/g,'').trim().slice(0,12)||'Player'+c.id;c.ready=true;c.gold=!!m.g;c.lastIn=Date.now();
+    c.name=String(m.name||'').replace(/[^\w .\-]/g,'').trim().slice(0,12)||'Player'+c.id;c.ready=true;c.pirate=okPirate(m.p);c.gold=c.pirate;send(c,{t:'cfg',pirate:c.pirate});c.lastIn=Date.now();
     send(c,wmsg());
     if(state==='count'){addSheep(c);fillBots()}                 // joined during warm-up = real player
     else send(c,{t:'r',n:rn,l:rl()});                            // joined mid-round = spectator until next round (c.started stays false)
     bcast({t:'e',m:c.name+' joined.'});
   }else if(m.t==='in'&&c.ready){
-    c.q.push({q:m.q|0,f:cl(+m.f||0,-1,1),s:cl(+m.s||0,-1,1),b:m.b?1:0,d:m.d?1:0});if(c.q.length>12)c.q.shift();c.lastIn=Date.now();
-  }else if(m.t==='use'&&c.ready&&c.sheep)useItem(c.sheep);
+    c.q.push({q:m.q|0,f:cl(+m.f||0,-1,1),s:cl(+m.s||0,-1,1),b:m.b?1:0});if(c.q.length>12)c.q.shift();c.lastIn=Date.now();
+  }else if(m.t==='use'&&c.ready&&c.sheep)useItem(c.sheep,m.i|0);
   else if(m.t==='baa'&&c.ready&&c.sheep&&!c.sheep.dead&&Date.now()-c.lastBaa>1200){c.lastBaa=Date.now();bcast({t:'baa',id:c.sheep.id})}
   else if(m.t==='p')send(c,{t:'q',ts:m.ts});
+  else if(m.t==='alogin'&&c.ready)adminLogin(c,m);
+  else if(m.t==='aw'&&c.admin)c.aw=!!m.on;
+  else if(m.t==='a'&&c.admin)adminOp(c,m);
 }
 
 // ---------- tipping ----------
 function tilt(s){const m=Math.hypot(s.tx,s.tz),k=-45*(1-m*m);s.wx+=k*s.tx*DT;s.wz+=k*s.tz*DT;s.wx*=1-2.5*DT;s.wz*=1-2.5*DT;s.tx+=s.wx*DT;s.tz+=s.wz*DT}
-// front hits ~harmless, side hits full, rear hits partial. (sx,sz) points from t towards the attacker a. IRON shrugs hits off, HEAVY hits harder / takes less.
+// only SIDE hits tip you: front and rear hits do nothing, in between it fades. (sx,sz) points from t towards the attacker a. IRON shrugs hits off, HEAVY hits harder / takes less.
 function hit(t,a,nx,nz,sp,sx,sz){
-  const f=Math.sin(t.yaw)*sx+Math.cos(t.yaw)*sz;let res=f>.5?.05:f<-.5?.6:1;
-  if(t.iron>0)res*=.06;if(t.heavy>0)res*=.5;if(a.heavy>0)res*=1.5;
+  const f=Math.abs(Math.sin(t.yaw)*sx+Math.cos(t.yaw)*sz);let res=cl((.85-f)/.35,0,1);
+  if(t.god)res=0;if(t.iron>0)res*=.06;if(t.heavy>0)res*=.3;if(a.heavy>0)res*=1.5;if(t.stT>0)res*=1.8;   // big sheep are hard to tip, storm makes it easier
   t.wx+=nx*.65*sp*res;t.wz+=nz*.65*sp*res;
   if(sp>2.5&&res>.15){t.lastBy=a.id;t.lastAt=roundT}               // whoever tipped you last gets the kill
 }
 function die(s,why){
-  if(s.dead||state!=='play')return;s.dead=true;s.dT=roundT;s.item=0;
+  if(s.dead||state!=='play')return;s.dead=true;s.dT=roundT;s.inv=[0,0,0,0,0,0];
   const k=s.lastBy&&s.lastAt-roundT<6?sheep.find(o=>o.id===s.lastBy&&o!==s):null;
   bcast({t:'x',x:r2(s.x),z:r2(s.z),k:0});
   if(k){k.k++;bcast({t:'e',m:k.name+' tipped '+s.name+'.'});scores()}
   else bcast({t:'e',m:s.name+(s.stT>.5?' was caught in the storm.':' has been eliminated.')});
   const c=s.c;
   if(s.human&&c){
-    send(c,{t:'it',i:0});send(c,{t:'e',m:'YOU DIED',big:1});
+    sendInv(s);send(c,{t:'e',m:'YOU DIED',big:1});
     // only a player who STARTED this round, only once, and only while another human is still alive
     if(c.started&&!c.droned&&sheep.some(o=>o.human&&!o.dead)){
       c.droned=true;drones.push({id:s.id,c,x:s.x,z:s.z,y:34,yaw:s.yaw,vx:0,vz:0,vy:0,boom:false});
@@ -156,38 +170,54 @@ function die(s,why){
 function move(s,play){
   if(s.dead)return;
   s.hc=Math.max(0,s.hc-DT);s.iron=Math.max(0,s.iron-DT);s.heavy=Math.max(0,s.heavy-DT);
-  SH.drive(s,play?(s.human&&s.c?s.c.in:s.in):ZERO,DT);SH.terrain(s,W,DT);
-  if(play){const r=Math.hypot(s.x,s.z);                          // the storm: outside the shrinking circle you get shoved over, harder and harder
-    if(r>zr){s.stT+=DT;const f=7+14*Math.min(2,s.stT);s.wx+=s.x/r*f*DT;s.wz+=s.z/r*f*DT}
-    else s.stT=Math.max(0,s.stT-2*DT)}
+  for(let k=1;k<6;k++)s.fcd[k]=Math.max(0,s.fcd[k]-DT);
+  const inp=play?(s.human&&s.c?s.c.in:s.in):ZERO;
+  SH.drive(s,inp,DT);SH.terrain(s,W,DT);
+  if(play){const r=Math.hypot(s.x,s.z);
+    // the storm: not instant death. Outside the circle you tip more easily and steering leans you over (gets worse the longer you stay),
+    // you can always drive back out, but after STORM_MAX seconds inside you go over for good. Time drains away again once you are safe.
+    if(r>zr&&!s.god){
+      s.stT+=DT;
+      const g=Math.min(1,.5+s.stT/20),sp=Math.hypot(s.vx,s.vz),F=22*g*(inp.s||0)*Math.min(1,sp/20);
+      s.wx+=Math.cos(s.yaw)*F*DT;s.wz-=Math.sin(s.yaw)*F*DT;          // lean towards the outside of the turn
+      s.wx+=s.x/r*5*DT;s.wz+=s.z/r*5*DT;                              // gentle wind pushing outwards
+      if(s.stT>=STORM_MAX)die(s,'storm');
+    }else s.stT=Math.max(0,s.stT-DT)}
   tilt(s);
   if(Math.hypot(s.tx,s.tz)>1.2)die(s);
 }
-// a sheep smashed chest i open: loot an item (one slot), 1-in-TOKEN_ODDS sprite token for humans
+// a sheep smashed chest i open: maybe a boost (chests can be empty), tiny chance of a PIRATESHOPACCESS token for humans
 function pickItem(){let r=Math.random()*IW.reduce((a,b)=>a+b,0);for(let i=1;i<IW.length;i++){if((r-=IW[i])<0)return i}return 1}
+function sendInv(s){if(s.c)send(s.c,{t:'inv',l:s.inv.slice(1),c:s.fcd.slice(1).map(r1)})}
 function openChest(s,i){
-  const c=W.chests[i];c[2]=1;c[3]=CH_RESPAWN;bcast({t:'k',i,o:1});
-  s.item=pickItem();if(s.ai)s.ai.iu=undefined;
-  if(!(s.human&&s.c))return;
-  send(s.c,{t:'it',i:s.item});
-  if(crypto.randomInt(TOKEN_ODDS)===0){
-    send(s.c,{t:'tok'});send(s.c,{t:'e',m:'SPRITE TOKEN!!!',big:1});bcast({t:'e',m:s.name+' found a SPRITE TOKEN!'});
-    console.log(new Date().toISOString()+'  SPRITE TOKEN found by '+s.name);
+  W.chests[i][2]=1;W.chests[i][3]=CH_RESPAWN;bcast({t:'k',i,o:1});
+  if(s.ai)s.ai.iu=undefined;
+  if(Math.random()<LOOT){const it=pickItem();s.inv[it]=Math.min(3,s.inv[it]+1);if(s.c){sendInv(s);send(s.c,{t:'got',i:it})}}
+  else if(s.c)send(s.c,{t:'e',m:'EMPTY CHEST'});
+  const c=s.c;
+  if(c&&!c.pirate&&crypto.randomInt(TOKEN_ODDS)===0){
+    c.pirate=true;c.gold=true;send(c,{t:'cfg',pirate:true});send(c,{t:'tok',v:mkPirate()});
+    send(c,{t:'e',m:'PIRATESHOPACCESS TOKEN!!!',big:1});bcast({t:'e',m:s.name+' found the PIRATESHOPACCESS TOKEN!'});
+    console.log(new Date().toISOString()+'  PIRATESHOPACCESS token found by '+s.name);
   }
 }
-function useItem(s){
-  if(!s.item||s.dead||state!=='play')return;
-  const it=s.item;s.item=0;if(s.c)send(s.c,{t:'it',i:0});
-  if(it===1){s.nitro=4;s.dcd=0}                                                 // NITRO: +30% speed for 4 s, dash recharged
-  else if(it===2)s.iron=7;                                                       // IRON: 7 s of near-immunity to being tipped by hits
-  else if(it===3)s.heavy=9;                                                      // HEAVY: 9 s of double weight
-  else if(it===4)mines.push({id:mid++,x:s.x-Math.sin(s.yaw)*2.8,z:s.z-Math.cos(s.yaw)*2.8,o:s.id,arm:1.2,age:0,boom:false});
-  else if(it===5){                                                               // SHOCK: shove and wobble everyone within 15 m
+// boosts have their own keys: 1 NITRO, 2 IRON, 3 BIG SHEEP (heavy), 4 MINE, 5 SHOCK. Pirates use them for free (short cooldown).
+function useItem(s,k){
+  if(!(k>=1&&k<=5)||s.dead||state!=='play')return;
+  if(s.c&&s.c.pirate&&s.fcd[k]<=0)s.fcd[k]=FREE_CD[k];
+  else if(s.inv[k]>0)s.inv[k]--;
+  else return;
+  sendInv(s);
+  if(k===1)s.nitro=Math.max(s.nitro,4);                                         // NITRO: +30% speed for 4 s
+  else if(k===2)s.iron=Math.max(s.iron,7);                                       // IRON: 7 s of near-immunity to being tipped by hits
+  else if(k===3)s.heavy=Math.max(s.heavy,9);                                     // BIG SHEEP: 9 s, bigger, much harder to tip, hits harder
+  else if(k===4)mines.push({id:mid++,x:s.x-Math.sin(s.yaw)*2.8,z:s.z-Math.cos(s.yaw)*2.8,o:s.id,arm:1.2,age:0,boom:false});
+  else if(k===5){                                                                // SHOCK: shove and wobble everyone within 15 m
     bcast({t:'sw',x:r2(s.x),z:r2(s.z)});
     for(const o of sheep){if(o===s||o.dead)continue;const dx=o.x-s.x,dz=o.z-s.z,l=Math.hypot(dx,dz)||1;
-      if(l<15){const imp=17*(1-l/15),res=o.iron>0?.06:1;o.vx+=dx/l*imp;o.vz+=dz/l*imp;o.wx+=dx/l*imp*.45*res;o.wz+=dz/l*imp*.45*res;o.lastBy=s.id;o.lastAt=roundT}}
+      if(l<15){const imp=17*(1-l/15),res=(o.iron>0?.06:1)*(o.god?0:1);o.vx+=dx/l*imp;o.vz+=dz/l*imp;o.wx+=dx/l*imp*.45*res;o.wz+=dz/l*imp*.45*res;o.lastBy=s.id;o.lastAt=roundT}}
   }
-  if(s.human)bcast({t:'e',m:s.name+' used '+ITEMS[it]+'.'});
+  if(s.human)bcast({t:'e',m:s.name+' used '+ITEMS[k]+'.'});
 }
 function mineStep(){
   for(const m of mines){m.arm-=DT;m.age+=DT;if(m.arm>0)continue;
@@ -197,7 +227,7 @@ function mineStep(){
 function explodeMine(m){
   bcast({t:'x',x:r2(m.x),z:r2(m.z),k:2});
   for(const o of sheep){if(o.dead)continue;const dx=o.x-m.x,dz=o.z-m.z,l=Math.hypot(dx,dz)||1;
-    if(l<11){const imp=18*(1-l/11),res=o.iron>0?.06:1;o.vx+=dx/l*imp;o.vz+=dz/l*imp;o.wx+=dx/l*imp*.55*res;o.wz+=dz/l*imp*.55*res;o.lastBy=m.o;o.lastAt=roundT}}
+    if(l<11){const imp=18*(1-l/11),res=(o.iron>0?.06:1)*(o.god?0:1);o.vx+=dx/l*imp;o.vz+=dz/l*imp;o.wx+=dx/l*imp*.55*res;o.wz+=dz/l*imp*.55*res;o.lastBy=m.o;o.lastAt=roundT}}
 }
 function collide(){
   const A=sheep.filter(s=>!s.dead);
@@ -231,7 +261,7 @@ function explode(d){
   if(clients.has(d.c))send(d.c,{t:'e',m:'BOOM. Spectating.',big:1});
 }
 
-// ---------- bots: same physics as players, own input. They flank (side/rear hits), face incoming hits, dash, grab chests, use items, flee the storm. ----------
+// ---------- bots: same physics as players, own input. They flank (side hits), face incoming hits, grab chests, use items, flee the storm. ----------
 function ai(s){
   const A=s.ai||(s.ai={tid:0,tT:0,err:0,eT:0,stk:0,rev:0,sd:1,sk:.6+Math.random()*.4,fear:0,fo:null,rt:0,ch:-1,iu:undefined});
   const fx=Math.sin(s.yaw),fz=Math.cos(s.yaw),sp=Math.hypot(s.vx,s.vz);
@@ -244,7 +274,7 @@ function ai(s){
       const dx=o.x-s.x,dz=o.z-s.z,d=Math.hypot(dx,dz)||1,face=Math.abs((Math.sin(o.yaw)*dx+Math.cos(o.yaw)*dz)/d);
       const sc=-d*(.6+Math.random()*.6)+(1-face)*22+(o.human?4:0);if(sc>best){best=sc;t=o}}
     A.tid=t?t.id:0;
-    A.ch=-1;if(!s.item&&Math.random()<.4){let bd=60;W.chests.forEach((c,i)=>{if(c[2])return;const d=Math.hypot(c[0]-s.x,c[1]-s.z);if(d<bd){bd=d;A.ch=i}})}   // sometimes go for a chest instead
+    A.ch=-1;if(!s.inv.some(n=>n>0)&&Math.random()<.4){let bd=60;W.chests.forEach((c,i)=>{if(c[2])return;const d=Math.hypot(c[0]-s.x,c[1]-s.z);if(d<bd){bd=d;A.ch=i}})}   // sometimes go for a chest instead
   }
   if(A.ch>=0&&W.chests[A.ch][2])A.ch=-1;
   let gx=0,gz=0;const dtg=t?Math.hypot(t.x-s.x,t.z-s.z):1e9;
@@ -265,15 +295,56 @@ function ai(s){
   let want=Math.atan2(dx,dz)+A.err;
   if(A.fear>0&&A.fo&&!A.fo.dead)want=Math.atan2(A.fo.x-s.x,A.fo.z-s.z);
   const da=nrm(want-s.yaw),ad=Math.abs(da);
-  let f=ad<.9||sp<3.5?1:0,b=(ad>1.2&&sp>5&&A.sk>.8)?1:0,str=-cl(da*2.4,-1,1),dsh=0;
-  if(A.ch<0&&t&&sp>4&&ad<.2&&dtg>7&&dtg<24&&s.dcd<=0&&Math.random()<.05*A.sk)dsh=1;   // dash into a target lined up ahead
+  let f=ad<.9||sp<3.5?1:0,b=(ad>1.2&&sp>5&&A.sk>.8)?1:0,str=-cl(da*2.4,-1,1);
   if(sp<1.2&&f>0)A.stk+=DT;else A.stk=Math.max(0,A.stk-DT);                       // stuck on something -> reverse out
   if(A.stk>1.1){A.rev=.9;A.stk=0;A.sd=Math.random()<.5?1:-1}
-  if(A.rev>0){A.rev-=DT;f=-1;str=A.sd;b=0;dsh=0}
-  if(s.item){                                                                     // use items after a short think; nitro when something is ahead, the rest when someone is close
+  if(A.rev>0){A.rev-=DT;f=-1;str=A.sd;b=0}
+  const bk=s.inv.findIndex((n,i)=>i>0&&n>0);
+  if(bk>0){                                                                       // use boosts after a short think; nitro when something is ahead, the rest when someone is close
     A.iu=(A.iu===undefined?2+Math.random()*5:A.iu)-DT;
-    if(A.iu<=0&&(dtg<13||A.iu<-6||(s.item===1&&dtg<30))){useItem(s);A.iu=undefined}}
-  s.in={f,s:str,b,d:dsh};
+    if(A.iu<=0&&(dtg<13||A.iu<-6||(bk===1&&dtg<30))){useItem(s,bk);A.iu=undefined}}
+  s.in={f,s:str,b};
+}
+
+// ---------- admin panel (press L in game): its own login, not tied to your in-game name ----------
+const loginFails=new Map();
+function adminLogin(c,m){
+  const now=Date.now(),f=loginFails.get(c.ip)||{n:0,t:0};
+  if(f.t>now)return send(c,{t:'aok',ok:0,lock:Math.ceil((f.t-now)/1000)});
+  if(safeEq(m.u||'',ADMIN_USER)&safeEq(m.p||'',ADMIN_PASS)){c.admin=true;loginFails.delete(c.ip);send(c,{t:'aok',ok:1});console.log(new Date().toISOString()+'  ADMIN login: '+c.name+' ('+c.ip+')');return}
+  if(++f.n>=5){f.n=0;f.t=now+60000}                                   // 5 wrong tries = locked out for 60 s
+  loginFails.set(c.ip,f);send(c,{t:'aok',ok:0,lock:f.t>now?60:0});
+}
+// row: [key, name, human, state(0 dead,1 alive,2 spectating), kills, km/h, frozen, speed x, god, pirate, big sheep, isAdmin]
+function adminList(){
+  const out=[];
+  for(const c of clients){if(!c.ready)continue;const s=c.sheep;
+    out.push(['c'+c.id,c.name,1,s?(s.dead?0:1):2,s?s.k:0,s?Math.round(Math.hypot(s.vx,s.vz)*3.6):0,s&&s.frz?1:0,s?s.spd:1,s&&s.god?1:0,c.pirate?1:0,s&&s.heavy>1e6?1:0,c.admin?1:0])}
+  for(const s of sheep)if(!s.human)out.push(['s'+s.id,s.name,0,s.dead?0:1,s.k,Math.round(Math.hypot(s.vx,s.vz)*3.6),s.frz?1:0,s.spd,s.god?1:0,0,s.heavy>1e6?1:0,0]);
+  return out}
+function adminPush(){let l=null;for(const c of clients)if(c.ready&&c.admin&&c.aw)send(c,{t:'al',l:l||(l=adminList())})}
+function adminOp(c,m){
+  const key=String(m.id||''),id=+key.slice(1),tc=key[0]==='c'?[...clients].find(x=>x.ready&&x.id===id):null;
+  const s=key[0]==='c'?(tc&&tc.sheep):key[0]==='s'?sheep.find(o=>!o.human&&o.id===id):null;
+  if(!tc&&!s)return;
+  const op=m.op;
+  if(op==='kick'){
+    if(tc){if(tc===c)return;send(tc,{t:'kick'});setTimeout(()=>tc.sock.destroy(),200);bcast({t:'e',m:tc.name+' was kicked.'})}
+    else{sheep=sheep.filter(o=>o!==s);bcast({t:'e',m:s.name+' was kicked.'});roster()}
+    return}
+  if(op==='pirate'&&tc){tc.pirate=!!m.v;send(tc,{t:'cfg',pirate:tc.pirate});return}
+  if(!s)return;
+  if(op==='set'){const v=+m.v;
+    if(m.k==='spd')s.spd=cl(v||1,.2,3);                               // speed multiplier
+    else if(m.k==='frz')s.frz=v?1:0;                                  // frozen: no W/S, steering only
+    else if(m.k==='god')s.god=v?1:0;                                  // can't be tipped, storm ignores them
+    else if(m.k==='heavy')s.heavy=v?1e9:0;                            // permanent big sheep
+  }else if(op==='give'){const k=m.k|0;if(k>=1&&k<=5){s.inv[k]=Math.min(3,s.inv[k]+1);sendInv(s)}}
+  else if(op==='kill')die(s);
+  else if(op==='revive'&&s.dead&&state==='play'){
+    s.dead=false;s.tx=s.tz=s.wx=s.wz=s.vx=s.vz=0;s.stT=0;drones=drones.filter(d=>d.id!==s.id);
+    if(s.c){s.c.droned=false;send(s.c,{t:'e',m:'REVIVED',big:1})}}
+  else if(op==='tp'&&!s.dead){s.x=0;s.z=0;s.vx=s.vz=0}
 }
 
 // ---------- round flow ----------
@@ -286,9 +357,10 @@ function endRound(msg,win){
 }
 function tick(){
   const now=Date.now();
+  if(tn%15===0)adminPush();
   for(const c of clients){if(!c.ready)continue;
     let n=c.q.length>3?2:1;while(n--&&c.q.length){const i=c.q.shift();c.in=i;c.ack=i.q}   // one input per tick, catch up if backed up
-    if(now-c.lastIn>400)c.in={f:0,s:0,b:0,d:0,q:c.ack}}                                   // tab hidden / lagging out: let go of the keys
+    if(now-c.lastIn>400)c.in={f:0,s:0,b:0,q:c.ack}}                                   // tab hidden / lagging out: let go of the keys
   const play=state==='play';
   W.lock=!play;                                                                            // chests only open during the round
   if(play)zr=zoneNow();
@@ -312,7 +384,7 @@ function tick(){
 function snap(){
   const al=sheep.filter(s=>!s.dead);
   const o={t:'s',st:state,c:Math.ceil(state==='play'?roundT:stT),n:al.length,zr:r2(zr),
-    s:al.map(s=>[s.id,r2(s.x),r2(s.z),r3(s.yaw),r3(s.tx),r3(s.tz),r2(s.vx),r2(s.vz),r2(s.run),r2(s.dash),r2(s.dcd),r1(s.nitro),r1(s.iron),r1(s.heavy)]),
+    s:al.map(s=>[s.id,r2(s.x),r2(s.z),r3(s.yaw),r3(s.tx),r3(s.tz),r2(s.vx),r2(s.vz),r2(s.run),r1(s.nitro),r1(Math.min(99,s.iron)),r1(Math.min(99,s.heavy)),r2(s.spd),s.frz?1:0,r1(s.stT)]),
     d:drones.map(d=>[d.id,r2(d.x),r2(d.y),r2(d.z),r3(d.yaw)]),
     m:mines.map(m=>[m.id,r2(m.x),r2(m.z),m.arm>0?0:1])};
   for(const c of clients)if(c.ready){o.a=c.ack;send(c,o)}
@@ -326,6 +398,6 @@ setInterval(()=>{                                               // fixed 60 Hz s
 },8);
 
 srv.listen(PORT,'0.0.0.0',()=>{
-  console.log('Crazy Sheep 3D server on port '+PORT+'\n  Local:    http://localhost:'+PORT);
+  console.log('CrazyCatToll3D server on port '+PORT+'\n  Local:    http://localhost:'+PORT);
   for(const l of Object.values(os.networkInterfaces()))for(const i of l)if(i.family==='IPv4'&&!i.internal)console.log('  Network:  http://'+i.address+':'+PORT);
 });
