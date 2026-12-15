@@ -1,18 +1,18 @@
 // Run:  node server.js        (no npm install needed, Node 18+)     Env: PORT=3000
 'use strict';
-const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto'),os=require('os');
+const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto'),os=require('os'),net=require('net'),readline=require('readline');
 const SH=require('./shared.js'),{DT,R,cl,nrm,segPt}=SH;
 const PORT=+process.env.PORT||3000,DIR=__dirname;
 const BT=[9,9,6,3,2,2,1,0];            // bots by number of human players (index = humans, 7+ = 0)
 const ROUND=180,COUNT=5,OVER=7;        // 3 min rounds, 5 s warm-up, 7 s results screen
 const ZONE_T0=40,ZONE_T1=150,ZONE_MIN=26;          // the storm starts closing at 0:40 and is at its smallest at 2:30
 const CHESTS=5,CH_RESPAWN=75,LOOT=.6,TOKEN_ODDS=1750;   // chests per map (rare), seconds until a smashed chest is back, chance a chest holds a boost, 1-in-N PIRATESHOPACCESS token
-const ITEMS=['','NITRO','IRON','HEAVY','MINE','SHOCK'],IW=[0,28,22,18,18,14];   // item ids and loot weights
+const ITEMS=['','NITRO'],IW=[0,1];   // the only boost left is NITRO
 const THEMES=['snow','night'];                        // both snowy
 const BOTN=['Dolly','Shaun','Lambchop','Woolly','Baaarbara','Ramsey','Fluffy','Mutton','Ewan','Cotton','Ziggy','Nimbus'];
 const ZERO=Object.freeze({f:0,s:0,b:0});
 const STORM_MAX=10;                       // seconds you can sit outside the storm before you tip over for good
-const FREE_CD=[0,6,9,11,2,5];             // PIRATESHOPACCESS: every boost is free, only a short cooldown each (s)
+const FREE_CD=[0,6];                      // PIRATESHOPACCESS: nitro is free, only a short cooldown (s)
 const ADMIN_USER=process.env.ADMIN_USER||'nxqx',ADMIN_PASS=process.env.ADMIN_PASS||'adminpanel';   // override with env vars ADMIN_USER / ADMIN_PASS
 // PIRATESHOPACCESS tokens are signed by the server (secret kept in .secret) so nobody can just type one in
 const safeEq=(a,b)=>{a=Buffer.from(String(a));b=Buffer.from(String(b));return a.length===b.length&&crypto.timingSafeEqual(a,b)};
@@ -115,7 +115,7 @@ function spawn(){let x=0,z=0;
 function addSheep(c){
   const id=sid++,[x,z]=spawn();
   const s={id,c,human:!!c,name:c?c.name:BOTN[bn++%BOTN.length],hue:Math.random(),x,z,vx:0,vz:0,yaw:Math.atan2(-x,-z)+(Math.random()-.5),
-    tx:0,tz:0,wx:0,wz:0,run:0,nitro:0,iron:0,heavy:0,inv:[0,0,0,0,0,0],fcd:[0,0,0,0,0,0],spd:1,frz:0,god:0,k:0,lastBy:0,lastAt:0,hc:0,stT:0,dead:false,in:ZERO};
+    tx:0,tz:0,wx:0,wz:0,run:0,nitro:0,iron:0,heavy:0,inv:[0,0],fcd:[0,0],spd:1,frz:0,god:0,k:0,lastBy:0,lastAt:0,hc:0,stT:0,dead:false,in:ZERO};
   if(c){c.sheep=s;c.started=true;c.q=[];c.in=ZERO;send(c,{t:'you',id});sendInv(s)}
   sheep.push(s);return s;
 }
@@ -152,7 +152,7 @@ function hit(t,a,nx,nz,sp,sx,sz){
   if(sp>2.5&&res>.15){t.lastBy=a.id;t.lastAt=roundT}               // whoever tipped you last gets the kill
 }
 function die(s,why){
-  if(s.dead||state!=='play')return;s.dead=true;s.dT=roundT;s.inv=[0,0,0,0,0,0];
+  if(s.dead||state!=='play')return;s.dead=true;s.dT=roundT;s.inv=[0,0];
   const k=s.lastBy&&s.lastAt-roundT<6?sheep.find(o=>o.id===s.lastBy&&o!==s):null;
   bcast({t:'x',x:r2(s.x),z:r2(s.z),k:0});
   if(k){k.k++;bcast({t:'e',m:k.name+' tipped '+s.name+'.'});scores()}
@@ -170,7 +170,7 @@ function die(s,why){
 function move(s,play){
   if(s.dead)return;
   s.hc=Math.max(0,s.hc-DT);s.iron=Math.max(0,s.iron-DT);s.heavy=Math.max(0,s.heavy-DT);
-  for(let k=1;k<6;k++)s.fcd[k]=Math.max(0,s.fcd[k]-DT);
+  for(let k=1;k<2;k++)s.fcd[k]=Math.max(0,s.fcd[k]-DT);
   const inp=play?(s.human&&s.c?s.c.in:s.in):ZERO;
   SH.drive(s,inp,DT);SH.terrain(s,W,DT);
   if(play){const r=Math.hypot(s.x,s.z);
@@ -201,33 +201,15 @@ function openChest(s,i){
     console.log(new Date().toISOString()+'  PIRATESHOPACCESS token found by '+s.name);
   }
 }
-// boosts have their own keys: 1 NITRO, 2 IRON, 3 BIG SHEEP (heavy), 4 MINE, 5 SHOCK. Pirates use them for free (short cooldown).
+// the only boost left is NITRO (key 1). Pirates use it for free (short cooldown).
 function useItem(s,k){
-  if(!(k>=1&&k<=5)||s.dead||state!=='play')return;
+  if(k!==1||s.dead||state!=='play')return;
   if(s.c&&s.c.pirate&&s.fcd[k]<=0)s.fcd[k]=FREE_CD[k];
   else if(s.inv[k]>0)s.inv[k]--;
   else return;
   sendInv(s);
-  if(k===1)s.nitro=Math.max(s.nitro,4);                                         // NITRO: +30% speed for 4 s
-  else if(k===2)s.iron=Math.max(s.iron,7);                                       // IRON: 7 s of near-immunity to being tipped by hits
-  else if(k===3)s.heavy=Math.max(s.heavy,9);                                     // BIG SHEEP: 9 s, bigger, much harder to tip, hits harder
-  else if(k===4)mines.push({id:mid++,x:s.x-Math.sin(s.yaw)*2.8,z:s.z-Math.cos(s.yaw)*2.8,o:s.id,arm:1.2,age:0,boom:false});
-  else if(k===5){                                                                // SHOCK: shove and wobble everyone within 15 m
-    bcast({t:'sw',x:r2(s.x),z:r2(s.z)});
-    for(const o of sheep){if(o===s||o.dead)continue;const dx=o.x-s.x,dz=o.z-s.z,l=Math.hypot(dx,dz)||1;
-      if(l<15){const imp=17*(1-l/15),res=(o.iron>0?.06:1)*(o.god?0:1);o.vx+=dx/l*imp;o.vz+=dz/l*imp;o.wx+=dx/l*imp*.45*res;o.wz+=dz/l*imp*.45*res;o.lastBy=s.id;o.lastAt=roundT}}
-  }
+  s.nitro=Math.max(s.nitro,4);                                                  // NITRO: +30% speed for 4 s
   if(s.human)bcast({t:'e',m:s.name+' used '+ITEMS[k]+'.'});
-}
-function mineStep(){
-  for(const m of mines){m.arm-=DT;m.age+=DT;if(m.arm>0)continue;
-    for(const o of sheep){if(o.dead||(o.id===m.o&&m.age<3))continue;if(Math.hypot(o.x-m.x,o.z-m.z)<2.3){m.boom=true;break}}}
-  mines=mines.filter(m=>{if(m.boom)explodeMine(m);return!m.boom&&m.age<90});
-}
-function explodeMine(m){
-  bcast({t:'x',x:r2(m.x),z:r2(m.z),k:2});
-  for(const o of sheep){if(o.dead)continue;const dx=o.x-m.x,dz=o.z-m.z,l=Math.hypot(dx,dz)||1;
-    if(l<11){const imp=18*(1-l/11),res=(o.iron>0?.06:1)*(o.god?0:1);o.vx+=dx/l*imp;o.vz+=dz/l*imp;o.wx+=dx/l*imp*.55*res;o.wz+=dz/l*imp*.55*res;o.lastBy=m.o;o.lastAt=roundT}}
 }
 function collide(){
   const A=sheep.filter(s=>!s.dead);
@@ -339,13 +321,70 @@ function adminOp(c,m){
     else if(m.k==='frz')s.frz=v?1:0;                                  // frozen: no W/S, steering only
     else if(m.k==='god')s.god=v?1:0;                                  // can't be tipped, storm ignores them
     else if(m.k==='heavy')s.heavy=v?1e9:0;                            // permanent big sheep
-  }else if(op==='give'){const k=m.k|0;if(k>=1&&k<=5){s.inv[k]=Math.min(3,s.inv[k]+1);sendInv(s)}}
+  }else if(op==='give'){const k=m.k|0;if(k===1){s.inv[k]=Math.min(3,s.inv[k]+1);sendInv(s)}}
   else if(op==='kill')die(s);
   else if(op==='revive'&&s.dead&&state==='play'){
     s.dead=false;s.tx=s.tz=s.wx=s.wz=s.vx=s.vz=0;s.stT=0;drones=drones.filter(d=>d.id!==s.id);
     if(s.c){s.c.droned=false;send(s.c,{t:'e',m:'REVIVED',big:1})}}
   else if(op==='tp'&&!s.dead){s.x=0;s.z=0;s.vx=s.vz=0}
 }
+
+// ---------- server-side admin console ----------
+// Use it from the shell on the machine that runs the server:   node admin.js        (interactive)
+//                                                                node admin.js list  (one command)
+// It talks to the running server through a unix socket (.admin.sock, owner-only), so it works even if the server runs in the background
+// (systemd, pm2, nohup). If you start the server in a normal terminal you can also just type the commands right there.
+const HELP=['Commands (<who> = player/bot name or the key from "list", e.g. Dolly or c1 / s3):',
+  '  status                  server + round info',
+  '  list                    everyone in the game',
+  '  say <text>              big message to all players',
+  '  newround                restart with a fresh map',
+  '  kick <who>',
+  '  kill <who>              tip over        revive <who>',
+  '  tp <who>                send to centre',
+  '  god <who> [on|off]      cannot be tipped, storm ignores them',
+  '  freeze <who> [on|off]   steering only',
+  '  big <who> [on|off]      permanent big sheep',
+  '  speed <who> <0.2-3>     speed multiplier',
+  '  give <who> [nitro]      add one nitro',
+  '  pirate <who> [on|off]   free nitro + golden fleece (players only)'].join('\n');
+function target(q){
+  if(!q)return{err:'Who? Use a name or a key from "list".'};
+  const rows=adminList(),lq=q.toLowerCase();
+  let m=rows.filter(r=>r[0]===q);
+  if(!m.length)m=rows.filter(r=>r[1].toLowerCase()===lq);
+  if(!m.length)m=rows.filter(r=>r[1].toLowerCase().startsWith(lq));
+  if(m.length>1)return{err:'More than one match: '+m.map(r=>r[1]+' ('+r[0]+')').join(', ')};
+  return m.length?{row:m[0]}:{err:'No player or bot called "'+q+'".'}}
+function consoleCmd(line){
+  const a=String(line||'').trim().split(/\s+/).filter(Boolean),cmd=(a.shift()||'').toLowerCase();
+  if(!cmd||cmd==='help'||cmd==='?')return HELP;
+  if(cmd==='status'){const o=status();return 'state '+o.state+', time '+o.t+'s, round '+o.round+', theme '+o.theme+'\n'+o.online+' online, '+o.players+' players in the round, '+o.bots+' bots'}
+  if(cmd==='list'||cmd==='ls'){const rows=adminList();if(!rows.length)return'Nobody is here.';
+    return rows.map(r=>(r[0]+'          ').slice(0,6)+(r[1]+'              ').slice(0,14)+(r[2]?'player ':'bot    ')+['dead ','alive','spec '][r[3]]+'  kills '+r[4]+'  '+r[5]+' km/h'+(r[6]?'  FROZEN':'')+(r[8]?'  GOD':'')+(r[10]?'  BIG':'')+(r[9]?'  PIRATE':'')+(r[11]?'  ADMIN':'')+(r[7]!==1?'  x'+r[7]:'')).join('\n')}
+  if(cmd==='say'){const t=a.join(' ').slice(0,120);if(!t)return'Usage: say <text>';bcast({t:'e',m:t,big:1});return'Sent.'}
+  if(cmd==='newround'){if(!ready().length)return'Nobody is online.';startRound();return'New round started.'}
+  if(!['kick','kill','revive','tp','god','freeze','big','speed','give','pirate'].includes(cmd))return'Unknown command "'+cmd+'". Type help.';
+  const T=target(a[0]);if(T.err)return T.err;
+  const r=T.row,id=r[0],flag=i=>{const v=(a[1]||'').toLowerCase();return v==='on'||v==='1'?1:v==='off'||v==='0'?0:(r[i]?0:1)};
+  if(cmd==='kick'){adminOp(null,{id,op:'kick'});return'Kicked '+r[1]+'.'}
+  if(cmd==='pirate'){if(!r[2])return r[1]+' is a bot.';const v=flag(9);adminOp(null,{id,op:'pirate',v});return r[1]+' pirate: '+(v?'ON':'OFF')}
+  if(r[3]===2)return r[1]+' is only spectating, no sheep this round.';
+  if(cmd==='kill'||cmd==='revive'){if(state!=='play')return'Only works while a round is running.';adminOp(null,{id,op:cmd});return(cmd==='kill'?'Tipped ':'Revived ')+r[1]+'.'}
+  if(cmd==='tp'){adminOp(null,{id,op:'tp'});return r[1]+' sent to the centre.'}
+  if(cmd==='god'||cmd==='freeze'||cmd==='big'){const v=flag(cmd==='god'?8:cmd==='freeze'?6:10);adminOp(null,{id,op:'set',k:cmd==='freeze'?'frz':cmd==='big'?'heavy':'god',v});return r[1]+' '+cmd+': '+(v?'ON':'OFF')}
+  if(cmd==='speed'){const v=+a[1];if(!(v>0))return'Usage: speed <who> <0.2-3>';adminOp(null,{id,op:'set',k:'spd',v});return r[1]+' speed x'+cl(v,.2,3)}
+  if(cmd==='give'){if(a[1]&&!/^(nitro|1)$/i.test(a[1]))return'The only boost is nitro.';adminOp(null,{id,op:'give',k:1});return'Gave '+r[1]+' a nitro.'}
+}
+const SOCK=process.env.ADMIN_SOCK||path.join(DIR,'.admin.sock');
+try{fs.unlinkSync(SOCK)}catch(e){}
+const asrv=net.createServer(s=>{let b='';s.on('error',()=>{});
+  s.on('data',d=>{b+=d;if(b.length>4096)return s.destroy();const i=b.indexOf('\n');if(i<0)return;
+    let out;try{out=consoleCmd(b.slice(0,i))}catch(e){out='Error: '+e.message}s.end((out||'')+'\n')})});
+asrv.on('error',e=>console.error('Admin console socket unavailable ('+e.message+'). The in-game panel still works.'));
+asrv.listen(SOCK,()=>{try{fs.chmodSync(SOCK,0o600)}catch(e){}});
+const bye=()=>{try{fs.unlinkSync(SOCK)}catch(e){}};process.on('exit',bye);['SIGINT','SIGTERM'].forEach(g=>process.on(g,()=>process.exit(0)));
+if(process.stdin.isTTY){const rl=readline.createInterface({input:process.stdin});rl.on('line',l=>{const o=consoleCmd(l);if(o)console.log(o)})}
 
 // ---------- round flow ----------
 function zoneNow(){const e=ROUND-roundT;if(e<=ZONE_T0)return R;return R-(R-ZONE_MIN)*Math.min(1,(e-ZONE_T0)/(ZONE_T1-ZONE_T0))}
@@ -367,7 +406,6 @@ function tick(){
   for(let i=0;i<W.chests.length;i++){const c=W.chests[i];if(c[2]&&(c[3]-=DT)<=0){c[2]=0;c[3]=0;bcast({t:'k',i,o:0})}}
   if(play)for(const s of sheep)if(!s.dead&&!s.human)ai(s);
   for(const s of sheep)move(s,play);
-  if(play)mineStep();
   collide();
   drones=drones.filter(d=>clients.has(d.c));drones.forEach(droneStep);
   drones=drones.filter(d=>{if(d.boom)explode(d);return !d.boom});
@@ -398,6 +436,6 @@ setInterval(()=>{                                               // fixed 60 Hz s
 },8);
 
 srv.listen(PORT,'0.0.0.0',()=>{
-  console.log('CrazyCatToll3D server on port '+PORT+'\n  Local:    http://localhost:'+PORT);
+  console.log('CrazyCatToll3D server on port '+PORT+'\n  Local:    http://localhost:'+PORT+'\n  Admin:    node admin.js   (type help)');
   for(const l of Object.values(os.networkInterfaces()))for(const i of l)if(i.family==='IPv4'&&!i.internal)console.log('  Network:  http://'+i.address+':'+PORT);
 });

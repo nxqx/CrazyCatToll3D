@@ -89,7 +89,7 @@ body.touch #bm{display:none}body.touch #mid{font-size:40px}body.touch #feed{font
       <tr><td>W / S</td><td>gas / brake, reverse</td></tr>
       <tr><td>A / D</td><td>steer</td></tr>
       <tr><td>Space</td><td>handbrake slide (gas still works)</td></tr>
-      <tr><td>1 - 5</td><td>boosts: 1 nitro, 2 iron, 3 big sheep, 4 mine, 5 shockwave</td></tr>
+      <tr><td>1</td><td>nitro (when you have one)</td></tr>
       <tr><td>B</td><td>baaa</td></tr>
       <tr><td>Tab</td><td>scoreboard</td></tr>
       <tr><td>Click</td><td>spectate next player</td></tr></table>
@@ -98,9 +98,9 @@ body.touch #bm{display:none}body.touch #mid{font-size:40px}body.touch #feed{font
       <li>Hit a sheep from the SIDE to tip it. Front and rear hits do nothing. Tip someone and the kill is yours.</li>
       <li>Last sheep standing wins. Every round is a snowy map, by day or by moonlight.</li>
       <li>After 0:40 the storm closes in. Outside the red wall you tip over more easily, and after 10 seconds out there you are gone.</li>
-      <li>Chests are rare. Ram one at 30 km/h or more to smash it: it may be empty, or hold NITRO (1), IRON sheep (2), BIG sheep (3), HAY MINE (4) or SHOCKWAVE (5). Each boost has its own key.</li>
+      <li>Chests are rare. Ram one at 30 km/h or more to smash it: it may be empty, or hold a NITRO boost (press 1 to use it).</li>
       <li>Cyan pads launch you. Brown mud slows you. Pale ice has no grip.</li>
-      <li>Every chest has a 1 in 1,750 chance of the PIRATESHOPACCESS token: all boosts free (keys 1-5) and a golden fleece.</li>
+      <li>Every chest has a 1 in 1,750 chance of the PIRATESHOPACCESS token: free NITRO (key 1, short cooldown) and a golden fleece.</li>
       <li>If you die while someone is still alive, you drop in as a bomb. It never kills, but it is loud.</li>
       <li>Fewer humans means more bots: 1 player faces 9.</li></ul></div>
   </div></div></div>
@@ -110,10 +110,10 @@ body.touch #bm{display:none}body.touch #mid{font-size:40px}body.touch #feed{font
 <script>
 'use strict';
 const $=i=>document.getElementById(i),{DT,R,cl,nrm}=SH,rn=(a,b)=>a+Math.random()*(b-a),fmt=t=>(t/60|0)+':'+('0'+t%60).slice(-2);
-const ITEMS=['','NITRO','IRON SHEEP','BIG SHEEP','HAY MINE','SHOCKWAVE'],STORM_MAX=10;
+const ITEMS=['','NITRO'],STORM_MAX=10;
 try{$('nm').value=localStorage.getItem('cs_name')||''}catch(e){}
 let pirate='';try{pirate=localStorage.getItem('cs_pirate')||''}catch(e){}
-if(pirate)$('gold').textContent='PIRATESHOPACCESS UNLOCKED: all boosts free (keys 1-5), golden fleece';
+if(pirate)$('gold').textContent='PIRATESHOPACCESS UNLOCKED: free nitro (key 1), golden fleece';
 
 // ---------- menu: live server status ----------
 function poll(){fetch('/status').then(r=>r.json()).then(s=>{
@@ -398,7 +398,7 @@ addEventListener('keydown',e=>{
   if(e.code==='KeyL'){if(!e.repeat)toggleAdm();return}
   K[e.code]=1;if(e.code==='Space'||e.code==='Tab'||e.code.startsWith('Arrow'))e.preventDefault();
   if(e.repeat||!ws||ws.readyState!==1)return;
-  const bm=/^(?:Digit|Numpad)([1-5])$/.exec(e.code);
+  const bm=/^(?:Digit|Numpad)([1])$/.exec(e.code);
   if(bm)useBoost(+bm[1]);
   else if(e.code==='KeyB')ws.send(JSON.stringify({t:'baa'}))});
 addEventListener('keyup',e=>K[e.code]=0);addEventListener('blur',()=>{for(const k in K)K[k]=0});
@@ -494,7 +494,7 @@ function loop(now){
   const out=mode==='play'&&st==='play'&&me.init&&Math.hypot(me.x,me.z)>zr;
   T('warn',mode==='play'&&me.frz?'FROZEN - STEER ONLY':out&&((now/250)|0)%2===0?'IN THE STORM! GET OUT: '+Math.max(0,STORM_MAX-me.stT).toFixed(1)+'s':'');
   if(mode==='play'){const ms=sh[myId],fx=[],bs=[];
-    for(let k=1;k<=5;k++){const n=inv[k],cd=Math.max(0,(cdU[k]-now)/1000);
+    for(let k=1;k<=1;k++){const n=inv[k],cd=Math.max(0,(cdU[k]-now)/1000);
       if(isPir)bs.push('['+k+'] '+ITEMS[k]+(n?' x'+n:'')+(cd>0?' '+cd.toFixed(0)+'s':' FREE'));else if(n>0)bs.push('['+k+'] '+ITEMS[k]+' x'+n)}
     if(me.nitro>0)fx.push('NITRO '+me.nitro.toFixed(1));if(ms&&ms.ir>0)fx.push('IRON '+ms.ir.toFixed(1));if(ms&&ms.hv>0)fx.push('BIG '+(ms.hv>50?'':ms.hv.toFixed(1)));
     T('bm',(bs.length?bs.join('   ')+'\n':'')+fx.join('   '))}
@@ -515,7 +515,7 @@ document.querySelectorAll('#tc [data-k]').forEach(b=>{const k=b.dataset.k,
   off=e=>{e.preventDefault();K[k]=0;b.classList.remove('on')};
   b.addEventListener('pointerdown',on);['pointerup','pointercancel','lostpointercapture'].forEach(n=>b.addEventListener(n,off))});
 const BSH=['','NITRO','IRON','BIG','MINE','SHOCK'];
-for(let k=1;k<=5;k++){const b=document.createElement('button');b.className='bb';b.dataset.b=k;b.style.display='none';
+for(let k=1;k<=1;k++){const b=document.createElement('button');b.className='bb';b.dataset.b=k;b.style.display='none';
   b.addEventListener('pointerdown',e=>{e.preventDefault();useBoost(k)});$('tbs').appendChild(b)}
 $('tnext').addEventListener('pointerdown',e=>{e.preventDefault();nextSpec()});
 $('tadm').addEventListener('pointerdown',e=>{e.preventDefault();toggleAdm()});
@@ -550,7 +550,7 @@ function admDetail(){const d=$('aD');if(!d)return;const r=admL.find(x=>x[0]===ad
     d.innerHTML='<h2 id="aN"></h2><button data-a="kick">KICK</button><button data-a="frz" id="bF"></button><button data-a="god" id="bG"></button><button data-a="heavy" id="bH"></button>'+
       (r[2]?'<button data-a="pirate" id="bP"></button>':'')+'<br><button data-a="kill">TIP OVER</button><button data-a="revive">REVIVE</button><button data-a="tp">TO CENTRE</button><br>'+
       'Speed x <input id="aS" type="number" step=".1" min=".2" max="3" value="'+r[7]+'"><button data-a="spd">SET</button><br>Give boost: '+
-      [1,2,3,4,5].map(k=>'<button data-a="give" data-k="'+k+'">'+k+'</button>').join('')}
+      [1].map(k=>'<button data-a="give" data-k="'+k+'">'+ITEMS[k]+'</button>').join('')}
   $('aN').textContent=r[1]+(r[2]?' (player)':' (bot)');
   $('bF').textContent=r[6]?'UNFREEZE':'FREEZE';$('bG').textContent=r[8]?'GOD: ON':'GOD: OFF';$('bH').textContent=r[10]?'BIG: ON':'BIG: OFF';
   if($('bP'))$('bP').textContent=r[9]?'PIRATE: ON':'PIRATE: OFF'}
