@@ -16,6 +16,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#000;color:var(--o);fo
 #bm{bottom:14px;left:0;width:100%;text-align:center;font-size:19px;line-height:1.5;white-space:pre-line}
 #mid{top:30%;left:0;width:100%;text-align:center;font-size:64px;color:#ffe9b0}
 #sub{top:calc(30% + 82px);left:0;width:100%;text-align:center;font-size:19px}
+#xh{top:50%;left:50%;transform:translate(-50%,-50%);font-size:46px;color:#ff3a1a;display:none}
 #warn{top:21%;left:0;width:100%;text-align:center;font-size:30px;color:#ff5a3a}
 #feed{top:14px;right:18px;text-align:right;font-size:14px;line-height:1.6;max-width:40%;white-space:pre-line}
 #mm{position:fixed;z-index:3;right:18px;bottom:44px;width:150px;height:150px;border:2px solid #6b4a12;border-radius:50%;pointer-events:none;box-shadow:3px 3px 0 #000}
@@ -67,7 +68,7 @@ body.touch #bm{display:none}body.touch #mid{font-size:40px}body.touch #feed{font
 <canvas id="gl"></canvas><div id="crt"></div><div id="flash"></div>
 <canvas id="mm" width="150" height="150"></canvas>
 <div class="h" id="tl"></div><div class="h" id="sp"></div><div class="h" id="bl"></div><div class="h" id="br"></div><div class="h" id="bm"></div>
-<div class="h" id="mid"></div><div class="h" id="sub"></div><div class="h" id="warn"></div><div class="h" id="feed"></div>
+<div class="h" id="mid"></div><div class="h" id="sub"></div><div class="h" id="warn"></div><div class="h" id="xh">&times;</div><div class="h" id="feed"></div>
 <div id="res"></div><div id="tab"></div>
 <div id="adm"></div>
 <div id="tc">
@@ -90,6 +91,8 @@ body.touch #bm{display:none}body.touch #mid{font-size:40px}body.touch #feed{font
       <tr><td>A / D</td><td>steer</td></tr>
       <tr><td>Space</td><td>handbrake slide (gas still works)</td></tr>
       <tr><td>1</td><td>nitro (when you have one)</td></tr>
+      <tr><td>2</td><td>gun: burst of 10 bullets</td></tr>
+      <tr><td>3</td><td>RPG: one big rocket</td></tr>
       <tr><td>B</td><td>baaa</td></tr>
       <tr><td>Tab</td><td>scoreboard</td></tr>
       <tr><td>Click</td><td>spectate next player</td></tr></table>
@@ -98,9 +101,10 @@ body.touch #bm{display:none}body.touch #mid{font-size:40px}body.touch #feed{font
       <li>Hit a sheep from the SIDE to tip it. Front and rear hits do nothing. Tip someone and the kill is yours.</li>
       <li>Last sheep standing wins. Every round is a snowy map, by day or by moonlight.</li>
       <li>After 0:40 the storm closes in. Outside the red wall you tip over more easily, and after 10 seconds out there you are gone.</li>
-      <li>Chests are rare. Ram one at 30 km/h or more to smash it: it may be empty, or hold a NITRO boost (press 1 to use it).</li>
+      <li>Chests are rare. Ram one at 30 km/h or more to smash it: it may be empty, or hold NITRO (key 1), a GUN (key 2) or an RPG (key 3).</li>
+      <li>Bullets shove whatever they hit from any angle. Rockets blast everything near them: the closer, the harder. Your own rocket only rattles you.</li>
       <li>Cyan pads launch you. Brown mud slows you. Pale ice has no grip.</li>
-      <li>Every chest has a 1 in 1,750 chance of the PIRATESHOPACCESS token: free NITRO (key 1, short cooldown) and a golden fleece.</li>
+      <li>Every chest has a 1 in 1,750 chance of the PIRATESHOPACCESS token: free NITRO, GUN and RPG (keys 1-3, only a cooldown) and a golden fleece.</li>
       <li>If you die while someone is still alive, you drop in as a bomb. It never kills, but it is loud.</li>
       <li>Fewer humans means more bots: 1 player faces 9.</li></ul></div>
   </div></div></div>
@@ -110,10 +114,10 @@ body.touch #bm{display:none}body.touch #mid{font-size:40px}body.touch #feed{font
 <script>
 'use strict';
 const $=i=>document.getElementById(i),{DT,R,cl,nrm}=SH,rn=(a,b)=>a+Math.random()*(b-a),fmt=t=>(t/60|0)+':'+('0'+t%60).slice(-2);
-const ITEMS=['','NITRO'],STORM_MAX=10;
+const ITEMS=['','NITRO','GUN','RPG'],STORM_MAX=10;
 try{$('nm').value=localStorage.getItem('cs_name')||''}catch(e){}
 let pirate='';try{pirate=localStorage.getItem('cs_pirate')||''}catch(e){}
-if(pirate)$('gold').textContent='PIRATESHOPACCESS UNLOCKED: free nitro (key 1), golden fleece';
+if(pirate)$('gold').textContent='PIRATESHOPACCESS UNLOCKED: free nitro (1), gun (2) and RPG (3), golden fleece';
 
 // ---------- menu: live server status ----------
 function poll(){fetch('/status').then(r=>r.json()).then(s=>{
@@ -306,6 +310,17 @@ function hitFx(x,z,p){                                  // two sheep collided: w
   addFx(fg,BM(0xf2efe6,.5),x,1.2,z,{life:.6,s0:.8,s1:2.4+p*2,p:1.5})}
 function shockFx(x,z){snd(.5*Math.max(.2,vol(x,z,90)),false);shake=Math.max(shake,1.4*vol(x,z,50));
   for(let i=0;i<2;i++){const e=addFx(rg,BM(i?0xffffff:0x9fd0ff,.9,true),x,.3+i*.1,z,{life:.55+i*.25,s0:1,s1:32,p:1.4});e.m.rotation.x=-Math.PI/2}}
+function pew(x,z,k){if(!AC)return;const v=vol(x,z,110);if(v<.03)return;const t=AC.currentTime,o=AC.createOscillator(),g=AC.createGain(),f=AC.createBiquadFilter(),d=k?.55:.1;
+  o.type=k?'sawtooth':'square';o.frequency.setValueAtTime(k?190:950,t);o.frequency.exponentialRampToValueAtTime(k?55:170,t+d);
+  f.type='lowpass';f.frequency.value=k?650:2600;g.gain.setValueAtTime((k?.4:.16)*v,t);g.gain.exponentialRampToValueAtTime(.001,t+d);
+  o.connect(f);f.connect(g);g.connect(AC.destination);o.start(t);o.stop(t+d+.03)}
+const gBul=new THREE.BoxGeometry(.14,.14,1.8),mBul=new THREE.MeshBasicMaterial({color:0xffe27a,fog:false}),
+  gRk=new THREE.CylinderGeometry(.24,.24,1.7,6),gRn=new THREE.ConeGeometry(.24,.55,6),gRf=new THREE.IcosahedronGeometry(.5,0),
+  mRk=PH(0x58683f),mRn=PH(0xc0392b),mRf=new THREE.MeshBasicMaterial({color:0xffa030,transparent:true,opacity:.9,blending:THREE.AdditiveBlending,depthWrite:false});
+function projMesh(k){
+  if(!k)return new THREE.Mesh(gBul,mBul);
+  const g=new THREE.Group(),b=new THREE.Mesh(gRk,mRk),n=new THREE.Mesh(gRn,mRn),f=new THREE.Mesh(gRf,mRf);
+  b.rotation.x=n.rotation.x=Math.PI/2;n.position.z=1.1;f.position.z=-1.1;g.add(b,n,f);g.userData.f=f;return g}
 function fxUpdate(dt){
   for(let i=fxs.length-1;i>=0;i--){const e=fxs[i];e.age+=dt;const u=e.age/e.life;
     if(u>=1){scene.remove(e.m);e.m.material.dispose();fxs.splice(i,1);continue}
@@ -316,12 +331,12 @@ function fxUpdate(dt){
 }
 
 // ---------- network state ----------
-let ws,myId=0,sh={},dr={},mn={},ros={},sc={},st='idle',tc=0,alive=0,ping=0,rnd=0,playing=false,specId=0,midT=0,midTxt='',feed=[],hist=[],seq=0,miss=0,
+let ws,myId=0,sh={},dr={},mn={},pj={},hitT=0,ros={},sc={},st='idle',tc=0,alive=0,ping=0,rnd=0,playing=false,specId=0,midT=0,midTxt='',feed=[],hist=[],seq=0,miss=0,
     zr=R,zrV=R,inv=[0,0,0,0,0,0],cdU=[0,0,0,0,0,0],isPir=!!pirate,kicked=false,admAuth=false,admOpen=false,admSel='',admL=[],jit=0,lastSnap=0,idel=95,mmT=0,tabT=0;
 const me={init:false,alive:false,x:0,z:0,yaw:0,vx:0,vz:0,run:0,tx:0,tz:0,sx:0,sz:0,nitro:0,iron:0,heavy:0,spd:1,frz:0,stT:0},ZERO={f:0,s:0,b:0};
 function say(m,big){if(big){midTxt=m;midT=performance.now()+2800}else{feed.push([m,performance.now()+6000]);if(feed.length>6)feed.shift()}}
 function resetWorld(n){
-  for(const id in sh)scene.remove(sh[id].mesh,sh[id].shadow);sh={};for(const id in dr)scene.remove(dr[id].mesh);dr={};for(const id in mn)scene.remove(mn[id].mesh);mn={};
+  for(const id in sh)scene.remove(sh[id].mesh,sh[id].shadow);sh={};for(const id in dr)scene.remove(dr[id].mesh);dr={};for(const id in mn)scene.remove(mn[id].mesh);mn={};for(const id in pj)scene.remove(pj[id].mesh);pj={};
   me.init=false;hist.length=0;
   if(n!==rnd){rnd=n;specId=0;sc={};inv=[0,0,0,0,0,0];scorch.forEach(s=>scene.remove(s));scorch.length=0}}
 function reconcile(e,ack){
@@ -349,6 +364,12 @@ function apply(m){
   for(const id in dr)if(!dseen[id]){scene.remove(dr[id].mesh);delete dr[id]}
   for(const e of m.m){const id=e[0];mseen[id]=1;let q=mn[id];if(!q){q=mn[id]={mesh:mineMesh()};q.mesh.position.set(e[1],0,e[2]);scene.add(q.mesh)}q.armed=e[3]}
   for(const id in mn)if(!mseen[id]){scene.remove(mn[id].mesh);delete mn[id]}
+  const pseen={};
+  for(const e of (m.p||[])){const id=e[0];pseen[id]=1;let q=pj[id];
+    if(!q){q=pj[id]={mesh:projMesh(e[3]),x:e[1],z:e[2],k:e[3],yaw:e[4]};scene.add(q.mesh);pew(e[1],e[2],e[3]);
+      if(e[3])for(let i=0;i<6;i++)addFx(fg,BM(0xcfcfcf,.6),e[1]-Math.sin(e[4])*1.5,rn(.9,1.6),e[2]-Math.cos(e[4])*1.5,{life:rn(.6,1.1),s0:.4,s1:rn(1.4,2.4),vx:rn(-1.5,1.5),vz:rn(-1.5,1.5),vy:rn(.2,1.2)})}
+    q.T=e}
+  for(const id in pj)if(!pseen[id]){scene.remove(pj[id].mesh);delete pj[id]}
 }
 function connect(){
   ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host);                 // wss:// on Codespaces / HTTPS hosts
@@ -362,6 +383,7 @@ function connect(){
     else if(m.t==='e')say(m.m,m.big);
     else if(m.t==='x')boom(m.x,m.z,m.k);
     else if(m.t==='h')hitFx(m.x,m.z,m.p);
+    else if(m.t==='hm')hitT=performance.now()+220;
     else if(m.t==='sw')shockFx(m.x,m.z);
     else if(m.t==='k'){if(W.chests[m.i])W.chests[m.i][2]=m.o}
     else if(m.t==='sc'){sc={};m.l.forEach(([id,k])=>sc[id]=k)}
@@ -398,7 +420,7 @@ addEventListener('keydown',e=>{
   if(e.code==='KeyL'){if(!e.repeat)toggleAdm();return}
   K[e.code]=1;if(e.code==='Space'||e.code==='Tab'||e.code.startsWith('Arrow'))e.preventDefault();
   if(e.repeat||!ws||ws.readyState!==1)return;
-  const bm=/^(?:Digit|Numpad)([1])$/.exec(e.code);
+  const bm=/^(?:Digit|Numpad)([1-3])$/.exec(e.code);
   if(bm)useBoost(+bm[1]);
   else if(e.code==='KeyB')ws.send(JSON.stringify({t:'baa'}))});
 addEventListener('keyup',e=>K[e.code]=0);addEventListener('blur',()=>{for(const k in K)K[k]=0});
@@ -466,6 +488,12 @@ function loop(now){
     d.x+=(P[1]-d.x)*k;d.y+=(P[2]-d.y)*k;d.z+=(P[3]-d.z)*k;d.yaw+=nrm(P[4]-d.yaw)*k;
     d.mesh.position.set(d.x,d.y,d.z);d.mesh.rotation.y=d.yaw;d.mesh.userData.l.visible=((now/160)|0)%2===0}
   for(const id in mn){const q=mn[id];q.mesh.userData.l.visible=q.armed?((now/220)|0)%2===0:((now/90)|0)%2===0}
+  for(const id in pj){const q=pj[id],T=q.T,sp=q.k?42:75,k=1-Math.exp(-dt*6);
+    q.x+=Math.sin(q.yaw)*sp*dt;q.z+=Math.cos(q.yaw)*sp*dt;q.x+=(T[1]-q.x)*k;q.z+=(T[2]-q.z)*k;q.yaw=T[4];
+    q.mesh.position.set(q.x,1.3,q.z);q.mesh.rotation.y=q.yaw;
+    if(q.k){q.mesh.userData.f.scale.setScalar(.8+.4*Math.random());
+      if(fxs.length<450)addFx(fg,BM(0x9a9a9a,.5),q.x-Math.sin(q.yaw)*1.4,1.3,q.z-Math.cos(q.yaw)*1.4,{life:.8,s0:.3,s1:1.3,vy:.4})}}
+  $('xh').style.display=now<hitT?'block':'none';
   chestSync();beamMat.opacity=.13+.06*Math.sin(now/300);
   zrV+=(zr-zrV)*(1-Math.exp(-dt*6));
   const sw=zrV<R-.5;zoneWall.visible=zoneRing.visible=sw;if(sw){zoneWall.scale.set(zrV,1,zrV);zoneRing.scale.set(zrV,zrV,1);zoneWall.material.opacity=.15+.07*Math.sin(now/260)}
@@ -494,7 +522,7 @@ function loop(now){
   const out=mode==='play'&&st==='play'&&me.init&&Math.hypot(me.x,me.z)>zr;
   T('warn',mode==='play'&&me.frz?'FROZEN - STEER ONLY':out&&((now/250)|0)%2===0?'IN THE STORM! GET OUT: '+Math.max(0,STORM_MAX-me.stT).toFixed(1)+'s':'');
   if(mode==='play'){const ms=sh[myId],fx=[],bs=[];
-    for(let k=1;k<=1;k++){const n=inv[k],cd=Math.max(0,(cdU[k]-now)/1000);
+    for(let k=1;k<=3;k++){const n=inv[k],cd=Math.max(0,(cdU[k]-now)/1000);
       if(isPir)bs.push('['+k+'] '+ITEMS[k]+(n?' x'+n:'')+(cd>0?' '+cd.toFixed(0)+'s':' FREE'));else if(n>0)bs.push('['+k+'] '+ITEMS[k]+' x'+n)}
     if(me.nitro>0)fx.push('NITRO '+me.nitro.toFixed(1));if(ms&&ms.ir>0)fx.push('IRON '+ms.ir.toFixed(1));if(ms&&ms.hv>0)fx.push('BIG '+(ms.hv>50?'':ms.hv.toFixed(1)));
     T('bm',(bs.length?bs.join('   ')+'\n':'')+fx.join('   '))}
@@ -514,8 +542,8 @@ document.querySelectorAll('#tc [data-k]').forEach(b=>{const k=b.dataset.k,
   on=e=>{e.preventDefault();K[k]=1;b.classList.add('on');try{b.setPointerCapture(e.pointerId)}catch(_){}},
   off=e=>{e.preventDefault();K[k]=0;b.classList.remove('on')};
   b.addEventListener('pointerdown',on);['pointerup','pointercancel','lostpointercapture'].forEach(n=>b.addEventListener(n,off))});
-const BSH=['','NITRO','IRON','BIG','MINE','SHOCK'];
-for(let k=1;k<=1;k++){const b=document.createElement('button');b.className='bb';b.dataset.b=k;b.style.display='none';
+const BSH=['','NITRO','GUN','RPG'];
+for(let k=1;k<=3;k++){const b=document.createElement('button');b.className='bb';b.dataset.b=k;b.style.display='none';
   b.addEventListener('pointerdown',e=>{e.preventDefault();useBoost(k)});$('tbs').appendChild(b)}
 $('tnext').addEventListener('pointerdown',e=>{e.preventDefault();nextSpec()});
 $('tadm').addEventListener('pointerdown',e=>{e.preventDefault();toggleAdm()});
@@ -550,7 +578,7 @@ function admDetail(){const d=$('aD');if(!d)return;const r=admL.find(x=>x[0]===ad
     d.innerHTML='<h2 id="aN"></h2><button data-a="kick">KICK</button><button data-a="frz" id="bF"></button><button data-a="god" id="bG"></button><button data-a="heavy" id="bH"></button>'+
       (r[2]?'<button data-a="pirate" id="bP"></button>':'')+'<br><button data-a="kill">TIP OVER</button><button data-a="revive">REVIVE</button><button data-a="tp">TO CENTRE</button><br>'+
       'Speed x <input id="aS" type="number" step=".1" min=".2" max="3" value="'+r[7]+'"><button data-a="spd">SET</button><br>Give boost: '+
-      [1].map(k=>'<button data-a="give" data-k="'+k+'">'+ITEMS[k]+'</button>').join('')}
+      [1,2,3].map(k=>'<button data-a="give" data-k="'+k+'">'+ITEMS[k]+'</button>').join('')}
   $('aN').textContent=r[1]+(r[2]?' (player)':' (bot)');
   $('bF').textContent=r[6]?'UNFREEZE':'FREEZE';$('bG').textContent=r[8]?'GOD: ON':'GOD: OFF';$('bH').textContent=r[10]?'BIG: ON':'BIG: OFF';
   if($('bP'))$('bP').textContent=r[9]?'PIRATE: ON':'PIRATE: OFF'}

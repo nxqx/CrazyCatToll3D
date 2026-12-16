@@ -7,12 +7,14 @@ const BT=[9,9,6,3,2,2,1,0];            // bots by number of human players (index
 const ROUND=180,COUNT=5,OVER=7;        // 3 min rounds, 5 s warm-up, 7 s results screen
 const ZONE_T0=40,ZONE_T1=150,ZONE_MIN=26;          // the storm starts closing at 0:40 and is at its smallest at 2:30
 const CHESTS=5,CH_RESPAWN=75,LOOT=.6,TOKEN_ODDS=1750;   // chests per map (rare), seconds until a smashed chest is back, chance a chest holds a boost, 1-in-N PIRATESHOPACCESS token
-const ITEMS=['','NITRO'],IW=[0,1];   // the only boost left is NITRO
+const ITEMS=['','NITRO','GUN','RPG'],IW=[0,5,3,1.5];   // chest loot weights: NITRO (key 1), GUN (key 2), RPG (key 3)
+const GUN_SHOTS=10,GUN_GAP=1/12,BUL_SPD=75,BUL_LIFE=.9,BUL_PUSH=1.7;   // gun: one pickup = a burst of 10 bullets, 12 shots/s
+const RKT_SPD=42,RKT_LIFE=2.6,RKT_R=13,RKT_PUSH=15;                      // rpg: one rocket, big blast that shoves and tips everything near it
 const THEMES=['snow','night'];                        // both snowy
 const BOTN=['Dolly','Shaun','Lambchop','Woolly','Baaarbara','Ramsey','Fluffy','Mutton','Ewan','Cotton','Ziggy','Nimbus'];
 const ZERO=Object.freeze({f:0,s:0,b:0});
 const STORM_MAX=10;                       // seconds you can sit outside the storm before you tip over for good
-const FREE_CD=[0,6];                      // PIRATESHOPACCESS: nitro is free, only a short cooldown (s)
+const FREE_CD=[0,6,4,12];                 // PIRATESHOPACCESS: nitro, gun and RPG are free, only a cooldown (s)
 const ADMIN_USER=process.env.ADMIN_USER||'nxqx',ADMIN_PASS=process.env.ADMIN_PASS||'adminpanel';   // override with env vars ADMIN_USER / ADMIN_PASS
 // PIRATESHOPACCESS tokens are signed by the server (secret kept in .secret) so nobody can just type one in
 const safeEq=(a,b)=>{a=Buffer.from(String(a));b=Buffer.from(String(b));return a.length===b.length&&crypto.timingSafeEqual(a,b)};
@@ -80,7 +82,7 @@ function drop(c){
 // ---------- world: a fresh random map + theme every round ----------
 let seed=11;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
 let W={rocks:[],fences:[],chests:[],zones:[],pads:[],theme:'snow',lock:true};
-let sheep=[],drones=[],mines=[],state='idle',stT=0,roundT=0,sid=1,mid=1,tn=0,rn=0,bn=0,zr=R,stormMsg=false;
+let sheep=[],drones=[],mines=[],projs=[],pid=1,state='idle',stT=0,roundT=0,sid=1,mid=1,tn=0,rn=0,bn=0,zr=R,stormMsg=false;
 const r1=x=>Math.round(x*10)/10,r2=x=>Math.round(x*100)/100,r3=x=>Math.round(x*1000)/1000;
 function genWorld(prev){
   seed=(rn*7919+104729)%2147483646+1;
@@ -115,13 +117,13 @@ function spawn(){let x=0,z=0;
 function addSheep(c){
   const id=sid++,[x,z]=spawn();
   const s={id,c,human:!!c,name:c?c.name:BOTN[bn++%BOTN.length],hue:Math.random(),x,z,vx:0,vz:0,yaw:Math.atan2(-x,-z)+(Math.random()-.5),
-    tx:0,tz:0,wx:0,wz:0,run:0,nitro:0,iron:0,heavy:0,inv:[0,0],fcd:[0,0],spd:1,frz:0,god:0,k:0,lastBy:0,lastAt:0,hc:0,stT:0,dead:false,in:ZERO};
+    tx:0,tz:0,wx:0,wz:0,run:0,nitro:0,iron:0,heavy:0,inv:[0,0,0,0],fcd:[0,0,0,0],gunN:0,gunT:0,lastW:'',spd:1,frz:0,god:0,k:0,lastBy:0,lastAt:0,hc:0,stT:0,dead:false,in:ZERO};
   if(c){c.sheep=s;c.started=true;c.q=[];c.in=ZERO;send(c,{t:'you',id});sendInv(s)}
   sheep.push(s);return s;
 }
 function fillBots(){sheep=sheep.filter(s=>s.human);for(let i=BT[Math.min(sheep.length,7)];i>0;i--)addSheep(null);roster()}
 function startRound(){
-  sheep=[];drones=[];mines=[];sid=1;bn=0;rn++;W=genWorld(W);zr=R;stormMsg=false;
+  sheep=[];drones=[];mines=[];projs=[];sid=1;bn=0;rn++;W=genWorld(W);zr=R;stormMsg=false;
   clients.forEach(c=>{c.started=false;c.droned=false;c.sheep=null;if(c.ready){send(c,wmsg());addSheep(c)}});
   fillBots();state='count';stT=COUNT;roundT=ROUND;
 }
@@ -149,13 +151,13 @@ function hit(t,a,nx,nz,sp,sx,sz){
   const f=Math.abs(Math.sin(t.yaw)*sx+Math.cos(t.yaw)*sz);let res=cl((.85-f)/.35,0,1);
   if(t.god)res=0;if(t.iron>0)res*=.06;if(t.heavy>0)res*=.3;if(a.heavy>0)res*=1.5;if(t.stT>0)res*=1.8;   // big sheep are hard to tip, storm makes it easier
   t.wx+=nx*.65*sp*res;t.wz+=nz*.65*sp*res;
-  if(sp>2.5&&res>.15){t.lastBy=a.id;t.lastAt=roundT}               // whoever tipped you last gets the kill
+  if(sp>2.5&&res>.15){t.lastBy=a.id;t.lastAt=roundT;t.lastW='tipped'}               // whoever tipped you last gets the kill
 }
 function die(s,why){
-  if(s.dead||state!=='play')return;s.dead=true;s.dT=roundT;s.inv=[0,0];
+  if(s.dead||state!=='play')return;s.dead=true;s.dT=roundT;s.inv=[0,0,0,0];s.gunN=0;
   const k=s.lastBy&&s.lastAt-roundT<6?sheep.find(o=>o.id===s.lastBy&&o!==s):null;
   bcast({t:'x',x:r2(s.x),z:r2(s.z),k:0});
-  if(k){k.k++;bcast({t:'e',m:k.name+' tipped '+s.name+'.'});scores()}
+  if(k){k.k++;bcast({t:'e',m:k.name+' '+(s.lastW==='shot'?'shot down':s.lastW==='blasted'?'blasted':'tipped')+' '+s.name+'.'});scores()}
   else bcast({t:'e',m:s.name+(s.stT>.5?' was caught in the storm.':' has been eliminated.')});
   const c=s.c;
   if(s.human&&c){
@@ -170,7 +172,8 @@ function die(s,why){
 function move(s,play){
   if(s.dead)return;
   s.hc=Math.max(0,s.hc-DT);s.iron=Math.max(0,s.iron-DT);s.heavy=Math.max(0,s.heavy-DT);
-  for(let k=1;k<2;k++)s.fcd[k]=Math.max(0,s.fcd[k]-DT);
+  for(let k=1;k<4;k++)s.fcd[k]=Math.max(0,s.fcd[k]-DT);
+  if(play&&s.gunN>0&&((s.gunT-=DT)<=0)){s.gunT+=GUN_GAP;s.gunN--;shoot(s)}          // gun burst keeps firing after the key press
   const inp=play?(s.human&&s.c?s.c.in:s.in):ZERO;
   SH.drive(s,inp,DT);SH.terrain(s,W,DT);
   if(play){const r=Math.hypot(s.x,s.z);
@@ -201,15 +204,55 @@ function openChest(s,i){
     console.log(new Date().toISOString()+'  PIRATESHOPACCESS token found by '+s.name);
   }
 }
-// the only boost left is NITRO (key 1). Pirates use it for free (short cooldown).
+// items: NITRO (key 1), GUN (key 2), RPG (key 3). Pirates use all three for free (cooldown only).
 function useItem(s,k){
-  if(k!==1||s.dead||state!=='play')return;
+  if(k<1||k>3||s.dead||state!=='play')return;
+  if(k===2&&s.gunN>0)return;                                                    // already mid-burst
   if(s.c&&s.c.pirate&&s.fcd[k]<=0)s.fcd[k]=FREE_CD[k];
   else if(s.inv[k]>0)s.inv[k]--;
   else return;
   sendInv(s);
-  s.nitro=Math.max(s.nitro,4);                                                  // NITRO: +30% speed for 4 s
-  if(s.human)bcast({t:'e',m:s.name+' used '+ITEMS[k]+'.'});
+  if(k===1)s.nitro=Math.max(s.nitro,4);                                         // NITRO: +30% speed for 4 s
+  else if(k===2){s.gunN=GUN_SHOTS;s.gunT=0}                                     // GUN: 10 bullets, 12 per second
+  else fireRocket(s);                                                           // RPG: one rocket
+  if(s.human)bcast({t:'e',m:s.name+(k===3?' fired an ':' used ')+ITEMS[k]+'.'});
+}
+// ---------- projectiles: bullets shove along their flight line, rockets explode and shove + tip everything nearby ----------
+function shoot(s){
+  if(s.dead)return;const a=s.yaw+(Math.random()-.5)*.05,fx=Math.sin(a),fz=Math.cos(a);
+  projs.push({id:pid++,o:s,k:0,x:s.x+fx*1.9,z:s.z+fz*1.9,yaw:a,life:BUL_LIFE,dead:false});
+}
+function fireRocket(s){
+  const fx=Math.sin(s.yaw),fz=Math.cos(s.yaw);
+  projs.push({id:pid++,o:s,k:1,x:s.x+fx*2.2,z:s.z+fz*2.2,yaw:s.yaw,life:RKT_LIFE,dead:false});
+}
+function shield(t,o){let r=1;if(t.god)return 0;if(t.iron>0)r*=.06;if(t.heavy>0)r*=.4;if(o&&o.heavy>0)r*=1.3;if(t.stT>0)r*=1.5;return r}
+function bulletHit(p,s){
+  const o=p.o,dx=Math.sin(p.yaw),dz=Math.cos(p.yaw),r=shield(s,o);
+  s.wx+=dx*BUL_PUSH*r;s.wz+=dz*BUL_PUSH*r;s.vx+=dx*.3*r;s.vz+=dz*.3*r;
+  if(r>.15){s.lastBy=o.id;s.lastAt=roundT;s.lastW='shot'}
+  bcast({t:'h',x:r2(s.x),z:r2(s.z),p:.25});if(o.c)send(o.c,{t:'hm'});
+}
+function rocketBoom(p){
+  const o=p.o;bcast({t:'x',x:r2(p.x),z:r2(p.z),k:2});
+  for(const s of sheep){if(s.dead)continue;
+    const dx=s.x-p.x,dz=s.z-p.z,l=Math.hypot(dx,dz)||.01;
+    if(l>=RKT_R)continue;
+    const f=1-l/RKT_R,ux=dx/l,uz=dz/l,r=s===o?.25:shield(s,o);    // your own rocket only rattles you (rocket-jump!)
+    s.vx+=ux*20*f;s.vz+=uz*20*f;s.wx+=ux*RKT_PUSH*f*r;s.wz+=uz*RKT_PUSH*f*r;
+    if(s!==o&&r>.15&&f>.15){s.lastBy=o.id;s.lastAt=roundT;s.lastW='blasted';if(o.c)send(o.c,{t:'hm'})}}
+}
+function projStep(){
+  for(const p of projs){
+    p.life-=DT;const sp=p.k?RKT_SPD:BUL_SPD;p.x+=Math.sin(p.yaw)*sp*DT;p.z+=Math.cos(p.yaw)*sp*DT;
+    let hit=p.life<=0||Math.hypot(p.x,p.z)>R-1;
+    if(!hit)for(const s of sheep){if(s.dead||s===p.o)continue;
+      if(Math.hypot(s.x-p.x,s.z-p.z)<(p.k?2.4:1.5)){hit=true;if(!p.k)bulletHit(p,s);break}}
+    if(!hit)for(const f of W.fences){const q=segPt(p.x,p.z,f);if(Math.hypot(p.x-q[0],p.z-q[1])<.8){hit=true;break}}
+    if(!hit)for(const [rx,rz,rr] of W.rocks)if(Math.hypot(p.x-rx,p.z-rz)<rr){hit=true;break}
+    p.dead=hit||p.life<=0;if(hit&&p.k)rocketBoom(p);
+  }
+  projs=projs.filter(p=>!p.dead);
 }
 function collide(){
   const A=sheep.filter(s=>!s.dead);
@@ -282,9 +325,11 @@ function ai(s){
   if(A.stk>1.1){A.rev=.9;A.stk=0;A.sd=Math.random()<.5?1:-1}
   if(A.rev>0){A.rev-=DT;f=-1;str=A.sd;b=0}
   const bk=s.inv.findIndex((n,i)=>i>0&&n>0);
-  if(bk>0){                                                                       // use boosts after a short think; nitro when something is ahead, the rest when someone is close
+  if(bk>0){                                                                       // use items after a short think; nitro when something is ahead, guns only with the target lined up
     A.iu=(A.iu===undefined?2+Math.random()*5:A.iu)-DT;
-    if(A.iu<=0&&(dtg<13||A.iu<-6||(bk===1&&dtg<30))){useItem(s,bk);A.iu=undefined}}
+    if(bk===1){if(A.iu<=0&&(dtg<13||A.iu<-6||dtg<30)){useItem(s,bk);A.iu=undefined}}
+    else if(t&&A.iu<=0&&dtg<(bk===3?55:40)&&Math.abs(nrm(Math.atan2(t.x-s.x,t.z-s.z)-s.yaw))<(bk===3?.12:.16)){useItem(s,bk);A.iu=undefined}
+    else if(A.iu<-25)A.iu=-6}
   s.in={f,s:str,b};
 }
 
@@ -321,7 +366,7 @@ function adminOp(c,m){
     else if(m.k==='frz')s.frz=v?1:0;                                  // frozen: no W/S, steering only
     else if(m.k==='god')s.god=v?1:0;                                  // can't be tipped, storm ignores them
     else if(m.k==='heavy')s.heavy=v?1e9:0;                            // permanent big sheep
-  }else if(op==='give'){const k=m.k|0;if(k===1){s.inv[k]=Math.min(3,s.inv[k]+1);sendInv(s)}}
+  }else if(op==='give'){const k=m.k|0;if(k>=1&&k<=3){s.inv[k]=Math.min(3,s.inv[k]+1);sendInv(s)}}
   else if(op==='kill')die(s);
   else if(op==='revive'&&s.dead&&state==='play'){
     s.dead=false;s.tx=s.tz=s.wx=s.wz=s.vx=s.vz=0;s.stT=0;drones=drones.filter(d=>d.id!==s.id);
@@ -346,8 +391,8 @@ const HELP=['Commands (<who> = player/bot name or the key from "list", e.g. Doll
   '  freeze <who> [on|off]   steering only',
   '  big <who> [on|off]      permanent big sheep',
   '  speed <who> <0.2-3>     speed multiplier',
-  '  give <who> [nitro]      add one nitro',
-  '  pirate <who> [on|off]   free nitro + golden fleece (players only)'].join('\n');
+  '  give <who> [nitro|gun|rpg]   add one of that item (default nitro)',
+  '  pirate <who> [on|off]   free nitro, gun and RPG + golden fleece (players only)'].join('\n');
 function target(q){
   if(!q)return{err:'Who? Use a name or a key from "list".'};
   const rows=adminList(),lq=q.toLowerCase();
@@ -374,7 +419,7 @@ function consoleCmd(line){
   if(cmd==='tp'){adminOp(null,{id,op:'tp'});return r[1]+' sent to the centre.'}
   if(cmd==='god'||cmd==='freeze'||cmd==='big'){const v=flag(cmd==='god'?8:cmd==='freeze'?6:10);adminOp(null,{id,op:'set',k:cmd==='freeze'?'frz':cmd==='big'?'heavy':'god',v});return r[1]+' '+cmd+': '+(v?'ON':'OFF')}
   if(cmd==='speed'){const v=+a[1];if(!(v>0))return'Usage: speed <who> <0.2-3>';adminOp(null,{id,op:'set',k:'spd',v});return r[1]+' speed x'+cl(v,.2,3)}
-  if(cmd==='give'){if(a[1]&&!/^(nitro|1)$/i.test(a[1]))return'The only boost is nitro.';adminOp(null,{id,op:'give',k:1});return'Gave '+r[1]+' a nitro.'}
+  if(cmd==='give'){const w=(a[1]||'nitro').toLowerCase(),k={nitro:1,1:1,gun:2,2:2,rpg:3,3:3}[w];if(!k)return'Items: nitro, gun, rpg.';adminOp(null,{id,op:'give',k});return'Gave '+r[1]+' a '+ITEMS[k]+'.'}
 }
 const SOCK=process.env.ADMIN_SOCK||path.join(DIR,'.admin.sock');
 try{fs.unlinkSync(SOCK)}catch(e){}
@@ -406,7 +451,7 @@ function tick(){
   for(let i=0;i<W.chests.length;i++){const c=W.chests[i];if(c[2]&&(c[3]-=DT)<=0){c[2]=0;c[3]=0;bcast({t:'k',i,o:0})}}
   if(play)for(const s of sheep)if(!s.dead&&!s.human)ai(s);
   for(const s of sheep)move(s,play);
-  collide();
+  collide();projStep();
   drones=drones.filter(d=>clients.has(d.c));drones.forEach(droneStep);
   drones=drones.filter(d=>{if(d.boom)explode(d);return !d.boom});
   if(state==='count'){if((stT-=DT)<=0){state='play';bcast({t:'e',m:'GO!',big:1})}}
@@ -424,13 +469,14 @@ function snap(){
   const o={t:'s',st:state,c:Math.ceil(state==='play'?roundT:stT),n:al.length,zr:r2(zr),
     s:al.map(s=>[s.id,r2(s.x),r2(s.z),r3(s.yaw),r3(s.tx),r3(s.tz),r2(s.vx),r2(s.vz),r2(s.run),r1(s.nitro),r1(Math.min(99,s.iron)),r1(Math.min(99,s.heavy)),r2(s.spd),s.frz?1:0,r1(s.stT)]),
     d:drones.map(d=>[d.id,r2(d.x),r2(d.y),r2(d.z),r3(d.yaw)]),
-    m:mines.map(m=>[m.id,r2(m.x),r2(m.z),m.arm>0?0:1])};
+    m:mines.map(m=>[m.id,r2(m.x),r2(m.z),m.arm>0?0:1]),
+    p:projs.map(p=>[p.id,r2(p.x),r2(p.z),p.k,r3(p.yaw)])};
   for(const c of clients)if(c.ready){o.a=c.ack;send(c,o)}
 }
 let acc=0,lt=Date.now();
 setInterval(()=>{                                               // fixed 60 Hz sim, 30 Hz snapshots
   const n=Date.now();acc=Math.min(acc+(n-lt)/1000,.25);lt=n;
-  if(!ready().length){state='idle';sheep=[];drones=[];mines=[];acc=0;return}
+  if(!ready().length){state='idle';sheep=[];drones=[];mines=[];projs=[];acc=0;return}
   if(state==='idle')startRound();
   while(acc>=DT){acc-=DT;tick();if(++tn%2===0)snap()}
 },8);
