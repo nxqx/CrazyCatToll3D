@@ -762,9 +762,9 @@ const CF={tg:null,svx:0,svz:0,sy:0,svy:0,aF:0,aL:0,aV:0,ph:0,t:0,fov:52,S:{}};
 function sprStep(p,t,k,c,dt){p.v+=(k*(t-p.o)-c*p.v)*dt;p.o+=p.v*dt;return p.o}
 // gains per [kind][view]: lon/lat/ver = metres per m/s2, pit/rol = radians per m/s2
 const CFG={
-  sheep:{fp:{lon:.010,lat:.012,ver:.010,pit:.0035,rol:.007},tp:{lon:.05,lat:.05,ver:.03,pit:.0015,rol:.004}},
-  kart: {fp:{lon:.008,lat:.010,ver:.008,pit:.0030,rol:.006},tp:{lon:.06,lat:.05,ver:.03,pit:.0012,rol:.003}},
-  car:  {fp:{lon:.011,lat:.012,ver:.007,pit:.0040,rol:.0055},tp:{lon:.07,lat:.06,ver:.03,pit:.0012,rol:.003}}};
+  sheep:{fp:{lon:.010,lat:.012,ver:.010,pit:.0035,rol:.007},tp:{lon:.05,lat:0,ver:.03,pit:.0015,rol:0}},   // third person: no side-to-side
+  kart: {fp:{lon:.008,lat:.010,ver:.008,pit:.0030,rol:.006},tp:{lon:.06,lat:0,ver:.03,pit:.0012,rol:0}},
+  car:  {fp:{lon:.011,lat:.012,ver:.007,pit:.0040,rol:.0055},tp:{lon:.07,lat:0,ver:.03,pit:.0012,rol:0}}};
 function camFeel(s,dt,now,fp){
   const baseFov=fp?72:52;
   if(!s||CAMFX<=0){CF.tg=null;if(Math.abs(cam.fov-baseFov)>.01){cam.fov=baseFov;cam.updateProjectionMatrix()}return}
@@ -798,6 +798,7 @@ function camFeel(s,dt,now,fp){
     sy=(Math.sin(t*71)*.5+Math.sin(t*43.7)*.3+Math.sin(t*19.3)*.2)*bump;
     sx=(Math.sin(t*37.1)+Math.sin(t*13.9))*.25*bump;sr=(Math.sin(t*5.3)*.004+Math.sin(t*1.4)*.006)*g;
     sp=Math.sin(t*2.1)*.003*g}
+  if(!fp){sx=0;sr=0}                                                          // third person: no side wobble or tilt
   sx*=m;sy*=m;sr*=m;sp*=m;
   cam.translateX(lat+sx);cam.translateY(ver+sy);cam.translateZ(-lon);
   cam.rotateX(pit+sp);cam.rotateZ(rol+sr);
