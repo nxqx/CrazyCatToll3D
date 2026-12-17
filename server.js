@@ -1,20 +1,26 @@
 // Run:  node server.js        (no npm install needed, Node 18+)     Env: PORT=3000
 'use strict';
 const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto'),os=require('os'),net=require('net'),readline=require('readline');
-const SH=require('./shared.js'),{DT,R,cl,nrm,segPt}=SH;
+const SH=require('./shared.js'),{DT,cl,nrm,segPt,SKINS,PHYS,BC}=SH;
 const PORT=+process.env.PORT||3000,DIR=__dirname;
 const BT=[9,9,6,3,2,2,1,0];            // bots by number of human players (index = humans, 7+ = 0)
-const ROUND=180,COUNT=5,OVER=7;        // 3 min rounds, 5 s warm-up, 7 s results screen
-const ZONE_T0=40,ZONE_T1=150,ZONE_MIN=26;          // the storm starts closing at 0:40 and is at its smallest at 2:30
-const CHESTS=5,CH_RESPAWN=75,LOOT=.6,TOKEN_ODDS=1750;   // chests per map (rare), seconds until a smashed chest is back, chance a chest holds a boost, 1-in-N PIRATESHOPACCESS token
-const ITEMS=['','NITRO'],IW=[0,1];   // the only boost left is NITRO
-const THEMES=['snow','night'];                        // both snowy
+const ROUND=180,COUNT=5,OVER=7,VOTE=15; // 3 min rounds, 5 s warm-up, 7 s results, 15 s map + mode vote
+const SKIN_WINDOW=20;                   // you can still change skin until 20 s after GO
+const TAG1=180,TAG2=120,TAG_FRZ=5;      // tag: 3 min to catch everyone, then the prey has to survive 2 min (after the 5 s freeze)
+const ZONE_T0=40,ZONE_T1=150,ZONE_MIN=26;
+const CHEST_N={snow:8,night:8,back:30},CH_RESPAWN=75,LOOT=.6,TOKEN_ODDS=1750,SKIN_ODDS=.1;
+const ITEMS=['','NITRO','GUN','RPG'],IW=[0,5,3,1.5];
+const GUN_SHOTS=10,GUN_GAP=1/12,BUL_SPD=75,BUL_LIFE=.9,BUL_PUSH=1.7*PHYS;
+const RKT_SPD=42,RKT_LIFE=2.6,RKT_R=13,RKT_PUSH=15*PHYS,RKT_BREAK=6;   // rockets also smash fences / backrooms walls within 6 m
+const MAPS=['snow','night','back'],MAPN={snow:'SNOW',night:'NIGHT',back:'BACKROOMS'};
+const MODES=['classic','tag','bomb'],MODEN={classic:'CLASSIC',tag:'TAG',bomb:'BOMB TAG'};
+const SKW=[0,40,25,20,10,5];                                  // chest skin drop weights (black, gold, gokart, mx7, 599)
+const BOT_SKW=[50,25,10,8,4,3];
 const BOTN=['Dolly','Shaun','Lambchop','Woolly','Baaarbara','Ramsey','Fluffy','Mutton','Ewan','Cotton','Ziggy','Nimbus'];
-const ZERO=Object.freeze({f:0,s:0,b:0});
-const STORM_MAX=10;                       // seconds you can sit outside the storm before you tip over for good
-const FREE_CD=[0,6];                      // PIRATESHOPACCESS: nitro is free, only a short cooldown (s)
-const ADMIN_USER=process.env.ADMIN_USER||'nxqx',ADMIN_PASS=process.env.ADMIN_PASS||'adminpanel';   // override with env vars ADMIN_USER / ADMIN_PASS
-// PIRATESHOPACCESS tokens are signed by the server (secret kept in .secret) so nobody can just type one in
+const ZERO=Object.freeze({f:0,s:0,b:0,g:1});
+const STORM_MAX=10;
+const FREE_CD=[0,6,4,12];
+const ADMIN_USER=process.env.ADMIN_USER||'nxqx',ADMIN_PASS=process.env.ADMIN_PASS||'adminpanel';
 const safeEq=(a,b)=>{a=Buffer.from(String(a));b=Buffer.from(String(b));return a.length===b.length&&crypto.timingSafeEqual(a,b)};
 const SECRET=(()=>{const f=path.join(DIR,'.secret');
   try{const t=fs.readFileSync(f,'utf8').trim();if(t)return t}catch(e){}
@@ -23,12 +29,22 @@ const sign=n=>crypto.createHmac('sha256',SECRET).update('pirateshopaccess:'+n).d
 const mkPirate=()=>{const n=crypto.randomBytes(6).toString('hex');return 'pirateshopaccess.'+n+'.'+sign(n)};
 function okPirate(t){const p=String(t||'').split('.');return p.length===3&&p[0]==='pirateshopaccess'&&/^[0-9a-f]{12}$/.test(p[1])&&safeEq(p[2],sign(p[1]))}
 process.on('uncaughtException',e=>console.error('Error:',e.stack||e));
+const cleanName=n=>String(n||'').replace(/[^\w .\-]/g,'').trim().slice(0,12);
+
+// ---------- unlocked skins, saved by player name in skins.json ----------
+const SKF=path.join(DIR,'skins.json');let SKS={};try{SKS=JSON.parse(fs.readFileSync(SKF,'utf8'))||{}}catch(e){}
+let skT=null;const saveSk=()=>{clearTimeout(skT);skT=setTimeout(()=>fs.writeFile(SKF,JSON.stringify(SKS),()=>{}),400)};
+const nkey=n=>String(n||'').toLowerCase();
+function unlocked(name,pir){if(pir)return SKINS.map((_,i)=>i);return[0,...(SKS[nkey(name)]||[]).filter(i=>i>0&&i<SKINS.length)]}
+function unlock(name,i){const k=nkey(name);if(!k)return;const l=SKS[k]||(SKS[k]=[]);if(!l.includes(i)){l.push(i);saveSk()}}
 
 // ---------- http: only these files are ever served ----------
 const FILES={'/':'index.html','/index.html':'index.html','/shared.js':'shared.js','/three.min.js':'three.min.js'};
 const srv=http.createServer((q,r)=>{
   const u=q.url.split('?')[0];
   if(u==='/status'){r.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store','Access-Control-Allow-Origin':'*'});return r.end(JSON.stringify(status()))}
+  if(u==='/skins'){const p=new URLSearchParams(q.url.split('?')[1]||'');
+    r.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});return r.end(JSON.stringify({u:unlocked(cleanName(p.get('n')),okPirate(p.get('p')))}))}
   const n=FILES[u];if(!n)return r.writeHead(404).end('Not found');
   fs.readFile(path.join(DIR,n),(e,d)=>{
     if(e)return r.writeHead(404,{'Content-Type':'text/plain'}).end('Missing '+n+' (put it next to server.js)');
@@ -42,14 +58,15 @@ function frame(op,p){let h;
   else if(p.length<65536){h=Buffer.alloc(4);h[0]=128|op;h[1]=126;h.writeUInt16BE(p.length,2)}
   else{h=Buffer.alloc(10);h[0]=128|op;h[1]=127;h.writeBigUInt64BE(BigInt(p.length),2)}
   return Buffer.concat([h,p])}
-const send=(c,o)=>{if(c.sock.destroyed||!c.sock.writable||c.sock.writableLength>262144)return;c.sock.write(frame(1,Buffer.from(JSON.stringify(o))))};
-const bcast=o=>clients.forEach(c=>c.ready&&send(c,o));
+const send=(c,o)=>{if(!c||c.sock.destroyed||!c.sock.writable||c.sock.writableLength>262144)return;c.sock.write(frame(1,Buffer.from(JSON.stringify(o))))};
+const bcast=o=>{const b=frame(1,Buffer.from(JSON.stringify(o)));clients.forEach(c=>{if(c.ready&&!c.sock.destroyed&&c.sock.writable&&c.sock.writableLength<=262144)c.sock.write(b)})};
 srv.on('upgrade',(req,sock)=>{
   const key=req.headers['sec-websocket-key'];if(!key)return sock.destroy();
   sock.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+
     crypto.createHash('sha1').update(key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')+'\r\n\r\n');
   sock.setNoDelay(true);sock.setKeepAlive(true,20000);
-  const c={sock,id:nextCid++,name:'',ready:false,gold:false,pirate:false,admin:false,aw:false,ip:String(req.headers['x-forwarded-for']||req.socket.remoteAddress||'').split(',')[0].trim(),wins:0,lastBaa:0,sheep:null,started:false,droned:false,q:[],in:ZERO,ack:0,lastIn:0,buf:Buffer.alloc(0)};
+  const c={sock,id:nextCid++,name:'',ready:false,pirate:false,admin:false,aw:false,ip:String(req.headers['x-forwarded-for']||req.socket.remoteAddress||'').split(',')[0].trim(),
+    wins:0,lastBaa:0,sheep:null,started:false,droned:false,q:[],in:ZERO,ack:0,lastIn:0,buf:Buffer.alloc(0),sk:0,vm:-1,vo:-1,skip:0};
   clients.add(c);
   sock.on('data',d=>{c.buf=Buffer.concat([c.buf,d]);if(c.buf.length>65536)return sock.destroy();parse(c)});
   sock.on('close',()=>drop(c));sock.on('error',()=>drop(c));
@@ -66,76 +83,172 @@ function parse(c){
     if(masked){const m=b.slice(off-4,off);for(let i=0;i<p.length;i++)p[i]^=m[i&3]}
     c.buf=b.slice(off+len);
     if(op===8){c.sock.end();return}
-    if(op===9&&!c.sock.destroyed)c.sock.write(frame(10,p));       // answer pings (keeps proxies happy)
-    if(op===1)try{onMsg(c,JSON.parse(p.toString()))}catch(e){}
+    if(op===9&&!c.sock.destroyed)c.sock.write(frame(10,p));
+    if(op===1)try{onMsg(c,JSON.parse(p.toString()))}catch(e){console.error(e)}
   }
 }
 function drop(c){
   if(!clients.delete(c))return;
   if(c.ready)bcast({t:'e',m:c.name+' left.'});
-  if(c.sheep)sheep=sheep.filter(s=>s!==c.sheep);                 // vanishes silently, no drone for leavers
-  c.sheep=null;
+  if(c.sheep){const s=c.sheep;sheep=sheep.filter(o=>o!==s);if(s.bomb>0)giveBomb(null,s.bomb)}
+  c.sheep=null;skipCheck();
 }
 
-// ---------- world: a fresh random map + theme every round ----------
+// ---------- world: map picked by vote, fresh layout every round ----------
 let seed=11;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
-let W={rocks:[],fences:[],chests:[],zones:[],pads:[],theme:'snow',lock:true};
-let sheep=[],drones=[],mines=[],state='idle',stT=0,roundT=0,sid=1,mid=1,tn=0,rn=0,bn=0,zr=R,stormMsg=false;
+let W=null;
+let sheep=[],drones=[],projs=[],pid=1,state='idle',stT=0,roundT=0,playEl=0,sid=1,tn=0,rn=0,bn=0,zr=220,stormMsg=false;
+let mapId='snow',mode='classic',phase=1,ph2Hold=0;
 const r1=x=>Math.round(x*10)/10,r2=x=>Math.round(x*100)/100,r3=x=>Math.round(x*1000)/1000;
-function genWorld(prev){
+function genWorld(mp){
   seed=(rn*7919+104729)%2147483646+1;
-  const th=THEMES[(rnd()*2)|0];
-  const w={rocks:[],fences:[],chests:[],zones:[],pads:[],theme:th,lock:true},f1=v=>+v.toFixed(1);
-  // no giant rocks any more: fences only
-  for(let i=0;i<20;i++){const a=rnd()*6.283,d=14+rnd()*(R-34),o=rnd()*3.14,l=7+rnd()*9,cx=Math.cos(a)*d,cz=Math.sin(a)*d,dx=Math.cos(o)*l,dz=Math.sin(o)*l;
-    w.fences.push([cx-dx,cz-dz,cx+dx,cz+dz].map(f1))}
-  const free=(x,z,m)=>!(w.rocks.some(r=>Math.hypot(x-r[0],z-r[1])<r[2]+m)||w.fences.some(f=>{const p=segPt(x,z,f);return Math.hypot(x-p[0],z-p[1])<m}));
-  for(let k=0;k<6;k++){const a=rnd()*6.283,d=8+rnd()*(R-40),r=6+rnd()*5;
-    const ty=rnd()<.55?1:0;                                                       // 0 slush (slow), 1 ice (slippery)
-    w.zones.push([f1(Math.cos(a)*d),f1(Math.sin(a)*d),f1(r),ty])}
-  for(let k=0;k<500&&w.pads.length<6;k++){const a=rnd()*6.283,d=10+rnd()*(R-35),x=Math.cos(a)*d,z=Math.sin(a)*d;
-    if(!free(x,z,5)||w.pads.some(p=>Math.hypot(x-p[0],z-p[1])<24))continue;w.pads.push([f1(x),f1(z),+(rnd()*6.283).toFixed(2)])}
-  for(let k=0;k<500&&w.chests.length<CHESTS;k++){const a=rnd()*6.283,d=12+rnd()*(R-30),x=Math.cos(a)*d,z=Math.sin(a)*d;
-    if(!free(x,z,4)||w.chests.some(o=>Math.hypot(x-o[0],z-o[1])<26)||w.pads.some(p=>Math.hypot(x-p[0],z-p[1])<7))continue;
-    w.chests.push([f1(x),f1(z),0,0])}                                          // [x,z,open,respawn timer]
+  const br=mp==='back',AR=br?5000:220;
+  const w=SH.prep({map:mp,R:AR,seed:(rn*7919+1013)%1000003,br,fences:[],chests:[],zones:[],pads:[],ramps:[],bk:[],lock:true,ceil:br?SH.BH-2.1:0});
+  const f1=v=>+v.toFixed(1),f2=v=>+v.toFixed(2);
+  if(!br){
+    for(let i=0;i<45;i++){const a=rnd()*6.283,d=14+rnd()*(AR-34),o=rnd()*3.14,l=7+rnd()*9,cx=Math.cos(a)*d,cz=Math.sin(a)*d,dx=Math.cos(o)*l,dz=Math.sin(o)*l;
+      w.fences.push([cx-dx,cz-dz,cx+dx,cz+dz].map(f1).concat(0))}
+    const free=(x,z,m)=>!(w.fences.some(f=>{const p=segPt(x,z,f);return Math.hypot(x-p[0],z-p[1])<m})||w.ramps.some(q=>Math.hypot(x-q[0],z-q[1])<m+7));
+    for(let k=0;k<10;k++){const a=rnd()*6.283,d=8+rnd()*(AR-40),r=6+rnd()*5;w.zones.push([f1(Math.cos(a)*d),f1(Math.sin(a)*d),f1(r),1])}   // ice only, no mud
+    for(let k=0;k<800&&w.ramps.length<10;k++){const a=rnd()*6.283,d=20+rnd()*(AR-45),x=Math.cos(a)*d,z=Math.sin(a)*d;
+      if(!free(x,z,10)||w.zones.some(q=>Math.hypot(x-q[0],z-q[1])<q[2]+8))continue;w.ramps.push([f1(x),f1(z),f2(rnd()*6.283),11,5,2.8])}
+    for(let k=0;k<800&&w.pads.length<10;k++){const a=rnd()*6.283,d=10+rnd()*(AR-35),x=Math.cos(a)*d,z=Math.sin(a)*d;
+      if(!free(x,z,5)||w.pads.some(p=>Math.hypot(x-p[0],z-p[1])<24))continue;w.pads.push([f1(x),f1(z),f2(rnd()*6.283)])}
+    for(let k=0;k<800&&w.chests.length<CHEST_N[mp];k++){const a=rnd()*6.283,d=12+rnd()*(AR-30),x=Math.cos(a)*d,z=Math.sin(a)*d;
+      if(!free(x,z,4)||w.chests.some(o=>Math.hypot(x-o[0],z-o[1])<30)||w.pads.some(p=>Math.hypot(x-p[0],z-p[1])<7))continue;
+      w.chests.push([f1(x),f1(z),0,0])}
+  }else{
+    const used=new Set(),cell=(maxR,minR)=>{for(let k=0;k<200;k++){const a=rnd()*6.283,d=(minR||0)+rnd()*(maxR-(minR||0)),ix=Math.floor(Math.cos(a)*d/BC),iz=Math.floor(Math.sin(a)*d/BC),key=ix+','+iz;
+      if(used.has(key)||(ix>=-2&&ix<2&&iz>=-2&&iz<2))continue;used.add(key);return[(ix+.5)*BC,(iz+.5)*BC]}return null};
+    for(let k=0;k<36;k++){const p=cell(700,20);if(p)w.ramps.push([p[0],p[1],f2(((rnd()*4)|0)*Math.PI/2),5.6,3.4,1])}
+    for(let k=0;k<14;k++){const p=cell(600,15);if(p)w.pads.push([p[0],p[1],f2(((rnd()*4)|0)*Math.PI/2)])}
+    for(let k=0;k<CHEST_N.back;k++){const p=cell(800,20);if(p)w.chests.push([p[0],p[1],0,0])}
+  }
   return w;
 }
-const wmsg=()=>({t:'w',R,theme:W.theme,rocks:W.rocks,fences:W.fences,chests:W.chests,zones:W.zones,pads:W.pads});
+const wmsg=()=>({t:'w',map:W.map,mode,R:W.R,seed:W.seed,rocks:[],fences:W.fences,chests:W.chests,zones:W.zones,pads:W.pads,ramps:W.ramps,bk:[...W.bk],ceil:W.ceil,n:rn});
 
 const ready=()=>[...clients].filter(c=>c.ready);
-const status=()=>({online:ready().length,players:sheep.filter(s=>s.human).length,bots:sheep.filter(s=>!s.human).length,state,t:Math.ceil(state==='play'?roundT:stT),round:rn,theme:W.theme});
-const rl=()=>sheep.map(s=>[s.id,s.name,+s.hue.toFixed(2),s.human?1:0,s.c?s.c.wins:0,s.c&&s.c.gold?1:0]),roster=()=>bcast({t:'r',n:rn,l:rl()});
+const humans=()=>ready().length;
+const status=()=>({online:ready().length,players:sheep.filter(s=>s.human).length,bots:sheep.filter(s=>!s.human).length,state,t:Math.ceil(state==='play'?roundT:stT),round:rn,map:mapId,mode});
+const rl=()=>sheep.map(s=>[s.id,s.name,+s.hue.toFixed(2),s.human?1:0,s.c?s.c.wins:0,0]),roster=()=>bcast({t:'r',n:rn,l:rl()});
 const scores=()=>bcast({t:'sc',l:sheep.filter(o=>o.k).map(o=>[o.id,o.k])});
+const canSkin=()=>state!=='play'||playEl<=SKIN_WINDOW;
 
-function spawn(){let x=0,z=0;
-  for(let k=0;k<40;k++){const a=Math.random()*6.283,d=18+Math.random()*(R-40);x=Math.cos(a)*d;z=Math.sin(a)*d;
-    if(W.rocks.some(r=>Math.hypot(x-r[0],z-r[1])<r[2]+4)||W.fences.some(f=>{const p=segPt(x,z,f);return Math.hypot(x-p[0],z-p[1])<4})||
-       W.chests.some(c=>Math.hypot(x-c[0],z-c[1])<5)||sheep.some(o=>Math.hypot(x-o.x,z-o.z)<8))continue;break}
+function spawn(r0){let x=0,z=0;const rad=W.br?40:W.R-40,mn=W.br?0:18;
+  for(let k=0;k<60;k++){const a=Math.random()*6.283,d=mn+Math.random()*(rad-mn);x=Math.cos(a)*d;z=Math.sin(a)*d;
+    if(SH.segs(W,x,z,4).some(f=>{if(f[4])return false;const p=segPt(x,z,f);return Math.hypot(x-p[0],z-p[1])<(r0||1.5)+2})||SH.gh(W,x,z)>0||
+       W.ramps.some(q=>Math.hypot(x-q[0],z-q[1])<q[3])||W.chests.some(c=>Math.hypot(x-c[0],z-c[1])<5)||sheep.some(o=>Math.hypot(x-o.x,z-o.z)<8))continue;break}
   return[x,z]}
+function wpick(w){let r=Math.random()*w.reduce((a,b)=>a+b,0);for(let i=0;i<w.length;i++)if((r-=w[i])<0)return i;return 0}
 function addSheep(c){
-  const id=sid++,[x,z]=spawn();
-  const s={id,c,human:!!c,name:c?c.name:BOTN[bn++%BOTN.length],hue:Math.random(),x,z,vx:0,vz:0,yaw:Math.atan2(-x,-z)+(Math.random()-.5),
-    tx:0,tz:0,wx:0,wz:0,run:0,nitro:0,iron:0,heavy:0,inv:[0,0],fcd:[0,0],spd:1,frz:0,god:0,k:0,lastBy:0,lastAt:0,hc:0,stT:0,dead:false,in:ZERO};
+  const id=sid++,sk=c?c.sk:wpick(BOT_SKW),[x,z]=spawn(SKINS[sk].r);
+  const s={id,c,human:!!c,name:c?c.name:BOTN[bn++%BOTN.length],hue:Math.random(),x,z,y:0,vy:0,air:0,lvy:0,vx:0,vz:0,yaw:Math.atan2(-x,-z)+(Math.random()-.5),sk,gear:1,
+    tx:0,tz:0,wx:0,wz:0,run:0,nitro:0,iron:0,heavy:0,inv:[0,0,0,0],fcd:[0,0,0,0],gunN:0,gunT:0,lastW:'',spd:1,frz:0,god:0,k:0,lastBy:0,lastAt:0,hc:0,stT:0,dead:false,in:ZERO,
+    role:0,hold:0,mspd:1,macc:1,bomb:0,pcd:0,rcd:0};
   if(c){c.sheep=s;c.started=true;c.q=[];c.in=ZERO;send(c,{t:'you',id});sendInv(s)}
   sheep.push(s);return s;
 }
-function fillBots(){sheep=sheep.filter(s=>s.human);for(let i=BT[Math.min(sheep.length,7)];i>0;i--)addSheep(null);roster()}
-function startRound(){
-  sheep=[];drones=[];mines=[];sid=1;bn=0;rn++;W=genWorld(W);zr=R;stormMsg=false;
-  clients.forEach(c=>{c.started=false;c.droned=false;c.sheep=null;if(c.ready){send(c,wmsg());addSheep(c)}});
-  fillBots();state='count';stT=COUNT;roundT=ROUND;
+function fillBots(){sheep=sheep.filter(s=>s.human);for(let i=BT[Math.min(sheep.length,7)];i>0;i--)addSheep(null);if(mode!=='classic')assignRoles();roster()}
+
+// ---------- vote: map + mode, like CS:GO ----------
+function startVote(){
+  state='vote';stT=VOTE;sheep=[];drones=[];projs=[];
+  clients.forEach(c=>{c.vm=-1;c.vo=-1;c.skip=0;c.sheep=null;c.started=false});
+  bcast({t:'r',n:rn,l:[]});bcast({t:'e',m:'VOTE: MAP + MODE',big:1});voteSend();
 }
+function tally(k,n){const v=new Array(n).fill(0);ready().forEach(c=>{if(c[k]>=0&&c[k]<n)v[c[k]]++});return v}
+function voteSend(){const vm=tally('vm',3),vo=tally('vo',3);ready().forEach(c=>send(c,{t:'vs',m:vm,o:vo,s:Math.ceil(stT),vm:c.vm,vo:c.vo}))}
+function best(v){const mx=Math.max(...v),l=v.map((n,i)=>n===mx?i:-1).filter(i=>i>=0);return l[(Math.random()*l.length)|0]}
+function voteTick(){
+  stT-=DT;
+  const h=ready();if(h.length&&h.every(c=>c.vm>=0&&c.vo>=0)&&stT>2)stT=2;        // everyone voted: go
+  if(tn%15===0)voteSend();
+  if(stT<=0)startRound(MAPS[best(tally('vm',3))],MODES[best(tally('vo',3))]);
+}
+function startRound(mp,md){
+  sheep=[];drones=[];projs=[];sid=1;bn=0;rn++;mapId=mp;mode=md;W=genWorld(mp);zr=mode==='classic'&&W.br?260:W.R;stormMsg=false;phase=1;ph2Hold=0;playEl=0;
+  clients.forEach(c=>{c.started=false;c.droned=false;c.sheep=null;c.skip=0;if(c.ready){send(c,wmsg());addSheep(c)}});
+  fillBots();state='count';stT=COUNT;roundT=mode==='tag'?TAG1:ROUND;
+  bcast({t:'e',m:MAPN[mp]+' - '+MODEN[md],big:1});
+}
+// ---------- skip vote (V): 1-4 players need 3 yes (or everyone if fewer), more than 4 need players-2 ----------
+const skipNeed=h=>h<=4?Math.min(3,h):h-2;
+function skipCheck(){
+  if(state!=='play'&&state!=='count')return;
+  const h=humans(),n=ready().filter(c=>c.skip).length,need=skipNeed(h);
+  bcast({t:'sv',n,need});
+  if(h&&n>=need){bcast({t:'e',m:'ROUND SKIPPED BY VOTE',big:1});startVote()}
+}
+
+// ---------- tag + bomb tag ----------
+const hunterN=n=>n<=4?1:Math.ceil((n-2)/2);              // 2-4 sheep: 1 tagger, 5-6: 2, 7-8: 3 ...
+const fuse=()=>18+Math.random()*10;
+function shuffle(a){for(let i=a.length-1;i>0;i--){const j=(Math.random()*(i+1))|0;[a[i],a[j]]=[a[j],a[i]]}return a}
+function assignRoles(){
+  sheep.forEach(s=>{s.role=0;s.bomb=0;s.mspd=1;s.macc=1;s.hold=0;s.k=0});
+  const l=shuffle(sheep.slice()),n=hunterN(sheep.length);
+  for(let i=0;i<n&&i<l.length-1;i++){if(mode==='tag')l[i].role=1;else l[i].bomb=fuse()}
+  sheep.forEach(s=>{if(s.c)send(s.c,{t:'e',m:mode==='tag'?(s.role?'YOU ARE IT - CATCH THEM':'RUN!'):(s.bomb?'YOU HAVE THE BOMB - PASS IT':'AVOID THE BOMB'),big:1})});
+  scores();
+}
+function touch(a,b){
+  if(state!=='play')return;
+  if(mode==='tag'){
+    if(phase===1){if(a.role===1&&b.role===0)tagged(b,a);else if(b.role===1&&a.role===0)tagged(a,b)}
+    else if(ph2Hold<=0){const p=a.role===3?a:b.role===3?b:null,t=p===a?b:a;if(p&&t.role===1)endRound(t.name+' caught '+p.name+'! TAGGERS WIN',t)}
+  }else if(mode==='bomb'){if(!pass(a,b))pass(b,a)}
+}
+function tagged(v,t){
+  v.role=1;t.k++;scores();bcast({t:'e',m:t.name+' caught '+v.name+'.'});bcast({t:'h',x:r2(v.x),z:r2(v.z),p:.6});
+  if(v.c)send(v.c,{t:'e',m:'CAUGHT! NOW YOU ARE IT',big:1});
+  if(!sheep.some(s=>s.role===0))phase2(t);
+}
+function phase2(p){                                      // whoever caught the last one becomes the prey
+  phase=2;ph2Hold=TAG_FRZ;roundT=TAG2+TAG_FRZ;
+  for(const s of sheep){if(s===p){s.role=3;s.mspd=2;s.macc=1.5;s.hold=0}else{s.role=1;s.mspd=.8;s.macc=1.2;s.hold=TAG_FRZ}}
+  bcast({t:'e',m:p.name+' IS THE PREY!',big:1});
+  sheep.forEach(s=>{if(s.c)send(s.c,{t:'e',m:s===p?'YOU ARE THE PREY - RUN! (2x SPEED)':'CATCH '+p.name+' - FROZEN 5s',big:1})});
+}
+function pass(a,b){
+  if(!(a.bomb>0)||b.bomb>0||a.pcd>0||b.rcd>0)return false;
+  b.bomb=a.bomb;a.bomb=0;b.pcd=.8;a.rcd=1.2;
+  bcast({t:'e',m:a.name+' passed the bomb to '+b.name+'.'});bcast({t:'h',x:r2(b.x),z:r2(b.z),p:.5});
+  if(b.c)send(b.c,{t:'e',m:'YOU HAVE THE BOMB!',big:1});return true;
+}
+function giveBomb(ex,f){if(mode!=='bomb'||state!=='play'&&state!=='count')return;
+  const l=sheep.filter(s=>!(s.bomb>0)&&s!==ex);if(!l.length)return;const s=l[(Math.random()*l.length)|0];s.bomb=f||fuse();s.pcd=1;
+  if(s.c)send(s.c,{t:'e',m:'YOU GOT A NEW BOMB!',big:1})}
+function bombStep(){
+  for(const s of sheep){s.pcd=Math.max(0,s.pcd-DT);s.rcd=Math.max(0,s.rcd-DT);
+    if(s.bomb>0&&(s.bomb-=DT)<=0){s.bomb=0;s.k++;scores();
+      bcast({t:'x',x:r2(s.x),z:r2(s.z),k:1});bcast({t:'e',m:s.name+' went BOOM. (+1 boom)'});
+      for(const o of sheep){if(o===s)continue;const dx=o.x-s.x,dz=o.z-s.z,l=Math.hypot(dx,dz)||1;if(l<14){const f=1-l/14;o.vx+=dx/l*16*f;o.vz+=dz/l*16*f;o.wx+=dx/l*4*f*SH.tipK(o);o.wz+=dz/l*4*f*SH.tipK(o)}}
+      s.hold=1.5;giveBomb(s)}}
+}
+
 function onMsg(c,m){
   if(m.t==='hello'&&!c.ready){
-    c.name=String(m.name||'').replace(/[^\w .\-]/g,'').trim().slice(0,12)||'Player'+c.id;c.ready=true;c.pirate=okPirate(m.p);c.gold=c.pirate;send(c,{t:'cfg',pirate:c.pirate});c.lastIn=Date.now();
+    c.name=cleanName(m.name)||'Player'+c.id;c.ready=true;c.pirate=okPirate(m.p);c.lastIn=Date.now();
+    const u=unlocked(c.name,c.pirate);c.sk=u.includes(m.sk|0)?m.sk|0:0;
+    send(c,{t:'cfg',pirate:c.pirate,u,sk:c.sk});
     send(c,wmsg());
-    if(state==='count'){addSheep(c);fillBots()}                 // joined during warm-up = real player
-    else send(c,{t:'r',n:rn,l:rl()});                            // joined mid-round = spectator until next round (c.started stays false)
+    if(state==='idle'){startVote();return bcast({t:'e',m:c.name+' joined.'})}
+    if(state==='count'){addSheep(c);fillBots()}
+    else send(c,{t:'r',n:rn,l:rl()});
+    if(state==='vote')voteSend();
     bcast({t:'e',m:c.name+' joined.'});
   }else if(m.t==='in'&&c.ready){
-    c.q.push({q:m.q|0,f:cl(+m.f||0,-1,1),s:cl(+m.s||0,-1,1),b:m.b?1:0});if(c.q.length>12)c.q.shift();c.lastIn=Date.now();
+    c.q.push({q:m.q|0,f:cl(+m.f||0,-1,1),s:cl(+m.s||0,-1,1),b:m.b?1:0,g:cl(m.g|0,1,6)});if(c.q.length>12)c.q.shift();c.lastIn=Date.now();
   }else if(m.t==='use'&&c.ready&&c.sheep)useItem(c.sheep,m.i|0);
-  else if(m.t==='baa'&&c.ready&&c.sheep&&!c.sheep.dead&&Date.now()-c.lastBaa>1200){c.lastBaa=Date.now();bcast({t:'baa',id:c.sheep.id})}
+  else if(m.t==='baa'&&c.ready&&c.sheep&&!c.sheep.dead&&Date.now()-c.lastBaa>900){c.lastBaa=Date.now();bcast({t:'baa',id:c.sheep.id})}
+  else if(m.t==='skin'&&c.ready){const i=m.i|0;
+    if(!unlocked(c.name,c.pirate).includes(i))return send(c,{t:'e',m:'SKIN LOCKED'});
+    c.sk=i;
+    if(c.sheep&&!c.sheep.dead){if(canSkin()){c.sheep.sk=i;c.sheep.gear=1;send(c,{t:'e',m:'SKIN: '+SKINS[i].n})}else send(c,{t:'e',m:'SKIN SAVED FOR NEXT ROUND (only in the first '+SKIN_WINDOW+'s)'})}
+    else send(c,{t:'e',m:'SKIN: '+SKINS[i].n})}
+  else if(m.t==='vote'&&c.ready&&state==='vote'){const o=c.vm+','+c.vo;if(m.m>=0&&m.m<3)c.vm=m.m|0;if(m.o>=0&&m.o<3)c.vo=m.o|0;if(o!==c.vm+','+c.vo)voteSend()}
+  else if(m.t==='skip'&&c.ready&&(state==='play'||state==='count')){c.skip=c.skip?0:1;skipCheck()}
   else if(m.t==='p')send(c,{t:'q',ts:m.ts});
   else if(m.t==='alogin'&&c.ready)adminLogin(c,m);
   else if(m.t==='aw'&&c.admin)c.aw=!!m.on;
@@ -144,25 +257,24 @@ function onMsg(c,m){
 
 // ---------- tipping ----------
 function tilt(s){const m=Math.hypot(s.tx,s.tz),k=-45*(1-m*m);s.wx+=k*s.tx*DT;s.wz+=k*s.tz*DT;s.wx*=1-2.5*DT;s.wz*=1-2.5*DT;s.tx+=s.wx*DT;s.tz+=s.wz*DT}
-// only SIDE hits tip you: front and rear hits do nothing, in between it fades. (sx,sz) points from t towards the attacker a. IRON shrugs hits off, HEAVY hits harder / takes less.
 function hit(t,a,nx,nz,sp,sx,sz){
-  const f=Math.abs(Math.sin(t.yaw)*sx+Math.cos(t.yaw)*sz);let res=cl((.85-f)/.35,0,1);
-  if(t.god)res=0;if(t.iron>0)res*=.06;if(t.heavy>0)res*=.3;if(a.heavy>0)res*=1.5;if(t.stT>0)res*=1.8;   // big sheep are hard to tip, storm makes it easier
+  const f=Math.abs(Math.sin(t.yaw)*sx+Math.cos(t.yaw)*sz);let res=cl((.85-f)/.35,0,1)*SH.tipK(t)*PHYS;
+  if(t.god)res=0;if(t.iron>0)res*=.06;if(t.heavy>0)res*=.3;if(a.heavy>0)res*=1.5;if(t.stT>0)res*=1.8;
+  const ma=SKINS[a.sk|0].m,mt=SKINS[t.sk|0].m;res*=cl(ma/mt,.5,1.6);           // a car hitting a sheep tips it harder
   t.wx+=nx*.65*sp*res;t.wz+=nz*.65*sp*res;
-  if(sp>2.5&&res>.15){t.lastBy=a.id;t.lastAt=roundT}               // whoever tipped you last gets the kill
+  if(sp>2.5&&res>.15){t.lastBy=a.id;t.lastAt=roundT;t.lastW='tipped'}
 }
-function die(s,why){
-  if(s.dead||state!=='play')return;s.dead=true;s.dT=roundT;s.inv=[0,0];
+function die(s){
+  if(s.dead||state!=='play')return;s.dead=true;s.dT=roundT;s.inv=[0,0,0,0];s.gunN=0;
   const k=s.lastBy&&s.lastAt-roundT<6?sheep.find(o=>o.id===s.lastBy&&o!==s):null;
   bcast({t:'x',x:r2(s.x),z:r2(s.z),k:0});
-  if(k){k.k++;bcast({t:'e',m:k.name+' tipped '+s.name+'.'});scores()}
+  if(k){k.k++;bcast({t:'e',m:k.name+' '+(s.lastW==='shot'?'shot down':s.lastW==='blasted'?'blasted':'tipped')+' '+s.name+'.'});scores()}
   else bcast({t:'e',m:s.name+(s.stT>.5?' was caught in the storm.':' has been eliminated.')});
   const c=s.c;
   if(s.human&&c){
     sendInv(s);send(c,{t:'e',m:'YOU DIED',big:1});
-    // only a player who STARTED this round, only once, and only while another human is still alive
     if(c.started&&!c.droned&&sheep.some(o=>o.human&&!o.dead)){
-      c.droned=true;drones.push({id:s.id,c,x:s.x,z:s.z,y:34,yaw:s.yaw,vx:0,vz:0,vy:0,boom:false});
+      c.droned=true;drones.push({id:s.id,c,x:s.x,z:s.z,y:W.br?3.6:34,yaw:s.yaw,vx:0,vz:0,vy:0,boom:false});
       send(c,{t:'e',m:'YOU ARE A BOMB',big:1});
     }
   }
@@ -170,23 +282,24 @@ function die(s,why){
 function move(s,play){
   if(s.dead)return;
   s.hc=Math.max(0,s.hc-DT);s.iron=Math.max(0,s.iron-DT);s.heavy=Math.max(0,s.heavy-DT);
-  for(let k=1;k<2;k++)s.fcd[k]=Math.max(0,s.fcd[k]-DT);
+  for(let k=1;k<4;k++)s.fcd[k]=Math.max(0,s.fcd[k]-DT);
+  if(play&&s.gunN>0&&((s.gunT-=DT)<=0)){s.gunT+=GUN_GAP;s.gunN--;shoot(s)}
   const inp=play?(s.human&&s.c?s.c.in:s.in):ZERO;
-  SH.drive(s,inp,DT);SH.terrain(s,W,DT);
-  if(play){const r=Math.hypot(s.x,s.z);
-    // the storm: not instant death. Outside the circle you tip more easily and steering leans you over (gets worse the longer you stay),
-    // you can always drive back out, but after STORM_MAX seconds inside you go over for good. Time drains away again once you are safe.
+  SH.drive(s,inp,DT);SH.terrain(s,W,DT);SH.vert(s,W,DT);
+  if(s.land>9){const k=(s.land-9)*.25*SH.tipK(s);s.wx+=(Math.random()-.5)*k;s.wz+=(Math.random()-.5)*k}s.land=0;   // hard landing wobbles you
+  if(play&&mode==='classic'){const r=W.br?Math.max(Math.abs(s.x),Math.abs(s.z)):Math.hypot(s.x,s.z);
     if(r>zr&&!s.god){
       s.stT+=DT;
-      const g=Math.min(1,.5+s.stT/20),sp=Math.hypot(s.vx,s.vz),F=22*g*(inp.s||0)*Math.min(1,sp/20);
-      s.wx+=Math.cos(s.yaw)*F*DT;s.wz-=Math.sin(s.yaw)*F*DT;          // lean towards the outside of the turn
-      s.wx+=s.x/r*5*DT;s.wz+=s.z/r*5*DT;                              // gentle wind pushing outwards
-      if(s.stT>=STORM_MAX)die(s,'storm');
+      const rr=Math.hypot(s.x,s.z)||1,g=Math.min(1,.5+s.stT/20),sp=Math.hypot(s.vx,s.vz),F=22*g*(inp.s||0)*Math.min(1,sp/20);
+      s.wx+=Math.cos(s.yaw)*F*DT;s.wz-=Math.sin(s.yaw)*F*DT;
+      s.wx+=s.x/rr*5*DT;s.wz+=s.z/rr*5*DT;
+      if(s.stT>=STORM_MAX)die(s);
     }else s.stT=Math.max(0,s.stT-DT)}
   tilt(s);
-  if(Math.hypot(s.tx,s.tz)>1.2)die(s);
+  if(Math.hypot(s.tx,s.tz)>1.2){
+    if(mode==='classic')die(s);
+    else{s.tx=s.tz=s.wx=s.wz=0;s.vx*=.2;s.vz*=.2;s.hold=Math.max(s.hold,1);bcast({t:'h',x:r2(s.x),z:r2(s.z),p:.7})}}   // tag modes: nobody dies, you just get back up
 }
-// a sheep smashed chest i open: maybe a boost (chests can be empty), tiny chance of a PIRATESHOPACCESS token for humans
 function pickItem(){let r=Math.random()*IW.reduce((a,b)=>a+b,0);for(let i=1;i<IW.length;i++){if((r-=IW[i])<0)return i}return 1}
 function sendInv(s){if(s.c)send(s.c,{t:'inv',l:s.inv.slice(1),c:s.fcd.slice(1).map(r1)})}
 function openChest(s,i){
@@ -195,109 +308,171 @@ function openChest(s,i){
   if(Math.random()<LOOT){const it=pickItem();s.inv[it]=Math.min(3,s.inv[it]+1);if(s.c){sendInv(s);send(s.c,{t:'got',i:it})}}
   else if(s.c)send(s.c,{t:'e',m:'EMPTY CHEST'});
   const c=s.c;
+  if(c&&!c.pirate&&Math.random()<SKIN_ODDS){                                  // skins: saved under your name
+    const u=unlocked(c.name,false),w=SKW.map((x,i)=>u.includes(i)?0:x);
+    if(w.some(x=>x>0)){const i=wpick(w);unlock(c.name,i);send(c,{t:'cfg',pirate:c.pirate,u:unlocked(c.name,false),sk:c.sk});
+      send(c,{t:'e',m:'NEW SKIN: '+SKINS[i].n+'! (B)',big:1});bcast({t:'e',m:s.name+' unlocked '+SKINS[i].n+'!'})}}
   if(c&&!c.pirate&&crypto.randomInt(TOKEN_ODDS)===0){
-    c.pirate=true;c.gold=true;send(c,{t:'cfg',pirate:true});send(c,{t:'tok',v:mkPirate()});
-    send(c,{t:'e',m:'PIRATESHOPACCESS TOKEN!!!',big:1});bcast({t:'e',m:s.name+' found the PIRATESHOPACCESS TOKEN!'});
+    c.pirate=true;send(c,{t:'cfg',pirate:true,u:unlocked(c.name,true),sk:c.sk});send(c,{t:'tok',v:mkPirate()});
+    send(c,{t:'e',m:'PIRATESHOPACCESS TOKEN!!! ALL SKINS',big:1});bcast({t:'e',m:s.name+' found the PIRATESHOPACCESS TOKEN!'});
     console.log(new Date().toISOString()+'  PIRATESHOPACCESS token found by '+s.name);
   }
 }
-// the only boost left is NITRO (key 1). Pirates use it for free (short cooldown).
 function useItem(s,k){
-  if(k!==1||s.dead||state!=='play')return;
+  if(k<1||k>3||s.dead||state!=='play')return;
+  if(k===2&&s.gunN>0)return;
   if(s.c&&s.c.pirate&&s.fcd[k]<=0)s.fcd[k]=FREE_CD[k];
   else if(s.inv[k]>0)s.inv[k]--;
   else return;
   sendInv(s);
-  s.nitro=Math.max(s.nitro,4);                                                  // NITRO: +30% speed for 4 s
-  if(s.human)bcast({t:'e',m:s.name+' used '+ITEMS[k]+'.'});
+  if(k===1)s.nitro=Math.max(s.nitro,4);
+  else if(k===2){s.gunN=GUN_SHOTS;s.gunT=0}
+  else fireRocket(s);
+  if(s.human)bcast({t:'e',m:s.name+(k===3?' fired an ':' used ')+ITEMS[k]+'.'});
+}
+// ---------- projectiles ----------
+function shoot(s){
+  if(s.dead)return;const a=s.yaw+(Math.random()-.5)*.05,fx=Math.sin(a),fz=Math.cos(a),r=SKINS[s.sk|0].r;
+  projs.push({id:pid++,o:s,k:0,x:s.x+fx*(r+.8),z:s.z+fz*(r+.8),yaw:a,life:BUL_LIFE,dead:false});
+}
+function fireRocket(s){
+  const fx=Math.sin(s.yaw),fz=Math.cos(s.yaw),r=SKINS[s.sk|0].r;
+  projs.push({id:pid++,o:s,k:1,x:s.x+fx*(r+1.1),z:s.z+fz*(r+1.1),yaw:s.yaw,life:RKT_LIFE,dead:false});
+}
+function shield(t,o){let r=SH.tipK(t)*PHYS;if(t.god)return 0;if(t.iron>0)r*=.06;if(t.heavy>0)r*=.4;if(o&&o.heavy>0)r*=1.3;if(t.stT>0)r*=1.5;return r}
+function bulletHit(p,s){
+  const o=p.o,dx=Math.sin(p.yaw),dz=Math.cos(p.yaw),r=shield(s,o);
+  s.wx+=dx*BUL_PUSH*r;s.wz+=dz*BUL_PUSH*r;s.vx+=dx*.3*r;s.vz+=dz*.3*r;
+  if(r>.15){s.lastBy=o.id;s.lastAt=roundT;s.lastW='shot'}
+  bcast({t:'h',x:r2(s.x),z:r2(s.z),p:.25});if(o.c)send(o.c,{t:'hm'});
+}
+function rocketBoom(p){
+  const o=p.o;bcast({t:'x',x:r2(p.x),z:r2(p.z),k:2});
+  for(const s of sheep){if(s.dead)continue;
+    const dx=s.x-p.x,dz=s.z-p.z,l=Math.hypot(dx,dz)||.01;
+    if(l>=RKT_R)continue;
+    const f=1-l/RKT_R,ux=dx/l,uz=dz/l,r=s===o?.25:shield(s,o);
+    s.vx+=ux*20*f*PHYS;s.vz+=uz*20*f*PHYS;s.wx+=ux*RKT_PUSH*f*r;s.wz+=uz*RKT_PUSH*f*r;
+    if(s!==o&&r>.15&&f>.15){s.lastBy=o.id;s.lastAt=roundT;s.lastW='blasted';if(o.c)send(o.c,{t:'hm'})}}
+  // smash fences (inside ones only) / backrooms walls (not the outer wall)
+  if(!W.br)W.fences.forEach((f,i)=>{if(f[4])return;const q=segPt(p.x,p.z,f);if(Math.hypot(p.x-q[0],p.z-q[1])<RKT_BREAK){f[4]=1;bcast({t:'fd',i})}});
+  else for(const f of SH.segs(W,p.x,p.z,RKT_BREAK)){if(f[8]!==1)continue;const q=segPt(p.x,p.z,f);
+    if(Math.hypot(p.x-q[0],p.z-q[1])<RKT_BREAK*.8){const k=SH.bkey(f[5],f[6],f[7]);W.bk.add(k);bcast({t:'fb',k})}}
+}
+function projStep(){
+  for(const p of projs){
+    p.life-=DT;const sp=p.k?RKT_SPD:BUL_SPD;p.x+=Math.sin(p.yaw)*sp*DT;p.z+=Math.cos(p.yaw)*sp*DT;
+    let hit=p.life<=0||(W.br?Math.max(Math.abs(p.x),Math.abs(p.z))>W.lim*BC-1:Math.hypot(p.x,p.z)>W.R-1);
+    if(!hit)for(const s of sheep){if(s.dead||s===p.o||(s.y||0)>2)continue;
+      if(Math.hypot(s.x-p.x,s.z-p.z)<(p.k?2.4:1.5)+SKINS[s.sk|0].r-1.1){hit=true;if(!p.k)bulletHit(p,s);break}}
+    if(!hit)for(const f of SH.segs(W,p.x,p.z,1)){if(f[4])continue;const q=segPt(p.x,p.z,f);if(Math.hypot(p.x-q[0],p.z-q[1])<.6){hit=true;break}}
+    if(!hit&&SH.gh(W,p.x,p.z)>1.2)hit=true;
+    p.dead=hit||p.life<=0;if(hit&&p.k)rocketBoom(p);
+  }
+  projs=projs.filter(p=>!p.dead);
 }
 function collide(){
   const A=sheep.filter(s=>!s.dead);
-  for(let i=0;i<A.length;i++){const a=A[i];
-    for(let j=i+1;j<A.length;j++){const b=A[j],dx=b.x-a.x,dz=b.z-a.z,d=Math.hypot(dx,dz);
-      if(d<2.2&&d>.001){const nx=dx/d,nz=dz/d,o=(2.2-d)/2;a.x-=nx*o;a.z-=nz*o;b.x+=nx*o;b.z+=nz*o;
+  for(let i=0;i<A.length;i++){const a=A[i],ra=SKINS[a.sk|0].r;
+    for(let j=i+1;j<A.length;j++){const b=A[j],rb=SKINS[b.sk|0].r,dx=b.x-a.x,dz=b.z-a.z,d=Math.hypot(dx,dz),m=ra+rb;
+      if(Math.abs((a.y||0)-(b.y||0))>1.6)continue;
+      if(d<m+.25&&mode!=='classic')touch(a,b);
+      if(d<m&&d>.001){const nx=dx/d,nz=dz/d,o=(m-d)/2;a.x-=nx*o;a.z-=nz*o;b.x+=nx*o;b.z+=nz*o;
         const cs=(a.vx-b.vx)*nx+(a.vz-b.vz)*nz;
         if(cs>0){hit(b,a,nx,nz,cs,-nx,-nz);hit(a,b,-nx,-nz,cs,nx,nz);
-          const ma=a.heavy>0?2.2:1,mb=b.heavy>0?2.2:1,tot=ma+mb,ka=1.3*cs*mb/tot,kb=1.3*cs*ma/tot;      // heavier sheep get pushed less
+          const ma=(a.heavy>0?2.2:1)*SKINS[a.sk|0].m,mb=(b.heavy>0?2.2:1)*SKINS[b.sk|0].m,tot=ma+mb,ka=1.3*PHYS*cs*mb/tot,kb=1.3*PHYS*cs*ma/tot;
           a.vx-=ka*nx;a.vz-=ka*nz;b.vx+=kb*nx;b.vz+=kb*nz;
           if(cs>3){a.run*=.6;b.run*=.6;if(!(a.hc>0)&&!(b.hc>0)){a.hc=b.hc=.2;bcast({t:'h',x:r2((a.x+b.x)/2),z:r2((a.z+b.z)/2),p:r2(Math.min(1,cs/14))})}}}}}
     a.opened=-1;SH.collideStatic(a,W);if(a.opened>=0)openChest(a,a.opened);
   }
 }
 
-// ---------- drones: dead (started) player = slow falling bomb. Explodes on impact, never kills, then they spectate. ----------
+// ---------- drones (classic only): dead player = slow falling bomb ----------
 function droneStep(d){
   const i=d.c.in,fx=Math.sin(d.yaw),fz=Math.cos(d.yaw),a=i.f>0?22:i.f<0?-10:0;
   d.yaw-=i.s*1.4*DT;d.vx+=fx*a*DT;d.vz+=fz*a*DT;d.vx-=d.vx*.7*DT;d.vz-=d.vz*.7*DT;
-  d.vy=Math.max(-4.5,d.vy-1.8*DT);d.x+=d.vx*DT;d.z+=d.vz*DT;d.y+=d.vy*DT;
-  let h=d.y<=.8||Math.hypot(d.x,d.z)>R-1;
+  d.vy=Math.max(W.br?-1.2:-4.5,d.vy-1.8*DT);d.x+=d.vx*DT;d.z+=d.vz*DT;d.y+=d.vy*DT;
+  let h=d.y<=.8||(W.br?Math.max(Math.abs(d.x),Math.abs(d.z))>W.lim*BC-1:Math.hypot(d.x,d.z)>W.R-1);
   if(!h)for(const s of sheep)if(!s.dead&&d.y<3&&Math.hypot(s.x-d.x,s.z-d.z)<2.4){h=true;break}
-  if(!h)for(const [rx,rz,rr] of W.rocks)if(d.y<rr&&Math.hypot(d.x-rx,d.z-rz)<rr+.8){h=true;break}
-  if(!h)for(const f of W.fences){const p=segPt(d.x,d.z,f);if(d.y<2&&Math.hypot(d.x-p[0],d.z-p[1])<1){h=true;break}}
+  if(!h)for(const f of SH.segs(W,d.x,d.z,1.5)){if(f[4])continue;const p=segPt(d.x,d.z,f);if((W.br||d.y<2)&&Math.hypot(d.x-p[0],d.z-p[1])<1){h=true;break}}
   d.boom=h;
 }
 function explode(d){
   bcast({t:'x',x:r2(d.x),z:r2(d.z),k:1});
   for(const s of sheep){if(s.dead)continue;const dx=s.x-d.x,dz=s.z-d.z,l=Math.hypot(dx,dz)||1;
-    if(l<16){const imp=14*(1-l/16);s.vx+=dx/l*imp;s.vz+=dz/l*imp}}   // shoves only: no tipping, no kills
+    if(l<16){const imp=14*(1-l/16);s.vx+=dx/l*imp;s.vz+=dz/l*imp}}
   if(clients.has(d.c))send(d.c,{t:'e',m:'BOOM. Spectating.',big:1});
 }
 
-// ---------- bots: same physics as players, own input. They flank (side hits), face incoming hits, grab chests, use items, flee the storm. ----------
+// ---------- bots ----------
 function ai(s){
-  const A=s.ai||(s.ai={tid:0,tT:0,err:0,eT:0,stk:0,rev:0,sd:1,sk:.6+Math.random()*.4,fear:0,fo:null,rt:0,ch:-1,iu:undefined});
+  const A=s.ai||(s.ai={tid:0,tT:0,err:0,eT:0,stk:0,rev:0,sd:1,sk:.6+Math.random()*.4,fear:0,fo:null,rt:0,ch:-1,iu:undefined,wx:0,wz:0,wT:0});
   const fx=Math.sin(s.yaw),fz=Math.cos(s.yaw),sp=Math.hypot(s.vx,s.vz);
-  A.tT-=DT;A.eT-=DT;A.fear-=DT;A.rt-=DT;
-  if(A.eT<=0){A.eT=.4+Math.random();A.err=(Math.random()-.5)*.5*(1.4-A.sk)}      // human-ish steering wobble
-  let t=sheep.find(o=>o.id===A.tid&&!o.dead&&o!==s);
-  if(!t||A.tT<=0){                                                               // pick a victim: near, and showing its side
-    A.tT=1.5+Math.random()*2;let best=-1e9;t=null;
-    for(const o of sheep){if(o===s||o.dead)continue;
-      const dx=o.x-s.x,dz=o.z-s.z,d=Math.hypot(dx,dz)||1,face=Math.abs((Math.sin(o.yaw)*dx+Math.cos(o.yaw)*dz)/d);
-      const sc=-d*(.6+Math.random()*.6)+(1-face)*22+(o.human?4:0);if(sc>best){best=sc;t=o}}
-    A.tid=t?t.id:0;
-    A.ch=-1;if(!s.inv.some(n=>n>0)&&Math.random()<.4){let bd=60;W.chests.forEach((c,i)=>{if(c[2])return;const d=Math.hypot(c[0]-s.x,c[1]-s.z);if(d<bd){bd=d;A.ch=i}})}   // sometimes go for a chest instead
+  A.tT-=DT;A.eT-=DT;A.fear-=DT;A.rt-=DT;A.wT-=DT;
+  if(A.eT<=0){A.eT=.4+Math.random();A.err=(Math.random()-.5)*.5*(1.4-A.sk)}
+  let t=null,gx=0,gz=0,dtg=1e9,chase=false;
+  if(mode==='classic'){
+    t=sheep.find(o=>o.id===A.tid&&!o.dead&&o!==s);
+    if(!t||A.tT<=0){
+      A.tT=1.5+Math.random()*2;let best=-1e9;t=null;
+      for(const o of sheep){if(o===s||o.dead)continue;
+        const dx=o.x-s.x,dz=o.z-s.z,d=Math.hypot(dx,dz)||1,face=Math.abs((Math.sin(o.yaw)*dx+Math.cos(o.yaw)*dz)/d);
+        const sc=-d*(.6+Math.random()*.6)+(1-face)*22+(o.human?4:0);if(sc>best){best=sc;t=o}}
+      A.tid=t?t.id:0;
+      A.ch=-1;if(!s.inv.some(n=>n>0)&&Math.random()<.4){let bd=60;W.chests.forEach((c,i)=>{if(c[2])return;const d=Math.hypot(c[0]-s.x,c[1]-s.z);if(d<bd){bd=d;A.ch=i}})}
+    }
+    if(A.ch>=0&&W.chests[A.ch][2])A.ch=-1;
+    dtg=t?Math.hypot(t.x-s.x,t.z-s.z):1e9;
+    if(A.ch>=0){gx=W.chests[A.ch][0];gz=W.chests[A.ch][1]}
+    else if(t){const dx=t.x-s.x,dz=t.z-s.z,d=dtg,ox=Math.sin(t.yaw),oz=Math.cos(t.yaw),sg=(-dx*oz+dz*ox)>0?1:-1,off=2.4*Math.min(1,d/14);
+      gx=t.x+t.vx*.4+oz*sg*off;gz=t.z+t.vz*.4-ox*sg*off}
+    const zz=W.br?Math.max(Math.abs(s.x),Math.abs(s.z)):Math.hypot(s.x,s.z);if(zz>zr-3){gx=0;gz=0;A.ch=-1}
+  }else{
+    // tag / bomb tag: hunters chase the nearest prey, the rest run away from the nearest hunter
+    const hunter=o=>mode==='tag'?o.role===1:o.bomb>0,prey=o=>mode==='tag'?(phase===1?o.role===0:o.role===3):!(o.bomb>0)&&o.rcd<=0;
+    if(hunter(s)){let bd=1e9;for(const o of sheep){if(o===s||!prey(o))continue;const d=Math.hypot(o.x-s.x,o.z-s.z);if(d<bd){bd=d;t=o}}
+      if(t){dtg=bd;chase=true;gx=t.x+t.vx*Math.min(.8,bd/30);gz=t.z+t.vz*Math.min(.8,bd/30)}}
+    else{let bd=1e9,h=null;for(const o of sheep){if(o===s||!hunter(o))continue;const d=Math.hypot(o.x-s.x,o.z-s.z);if(d<bd){bd=d;h=o}}
+      if(h&&bd<70){const dx=s.x-h.x,dz=s.z-h.z,l=bd||1;gx=s.x+dx/l*30+(-dz/l)*A.sd*10;gz=s.z+dz/l*30+(dx/l)*A.sd*10;if(Math.random()<.004)A.sd=-A.sd}
+      else{if(A.wT<=0){A.wT=4+Math.random()*4;const a=Math.random()*6.283,d=Math.random()*(W.br?150:W.R*.6);A.wx=Math.cos(a)*d;A.wz=Math.sin(a)*d}gx=A.wx;gz=A.wz}
+      const lim=W.br?400:W.R-25,rr=Math.hypot(s.x,s.z);if(rr>lim){gx=gx*.3;gz=gz*.3}}
+    if(!t&&!gx&&!gz){gx=0;gz=0}
   }
-  if(A.ch>=0&&W.chests[A.ch][2])A.ch=-1;
-  let gx=0,gz=0;const dtg=t?Math.hypot(t.x-s.x,t.z-s.z):1e9;
-  if(A.ch>=0){gx=W.chests[A.ch][0];gz=W.chests[A.ch][1]}
-  else if(t){const dx=t.x-s.x,dz=t.z-s.z,d=dtg,ox=Math.sin(t.yaw),oz=Math.cos(t.yaw),sg=(-dx*oz+dz*ox)>0?1:-1,off=2.4*Math.min(1,d/14);
-    gx=t.x+t.vx*.4+oz*sg*off;gz=t.z+t.vz*.4-ox*sg*off}                           // lead the target, aim at the flank on my side
-  if(Math.hypot(s.x,s.z)>zr-3){gx=0;gz=0;A.ch=-1}                                // outside the storm edge: run for the centre
-  if(A.fear<=0&&A.rt<=0)for(const o of sheep){if(o===s||o.dead)continue;          // incoming hit -> turn and face it (front hits are harmless)
+  if(!chase&&A.fear<=0&&A.rt<=0&&mode==='classic')for(const o of sheep){if(o===s||o.dead)continue;
     const dx=s.x-o.x,dz=s.z-o.z,d=Math.hypot(dx,dz);
     if(d<14&&d>.1&&(o.vx*dx+o.vz*dz)/d>4.5&&Math.random()<A.sk*.06){A.fear=.8;A.fo=o;A.rt=.5+Math.random();break}}
-  const L=4+sp*.7,px=s.x+fx*L,pz=s.z+fz*L;let rx=0,rz=0;                          // look-ahead obstacle avoidance
+  const L=4+sp*.7,px=s.x+fx*L,pz=s.z+fz*L;let rx=0,rz=0;
   const push=(qx,qz,r)=>{const dx=px-qx,dz=pz-qz,h=Math.hypot(dx,dz)||1,d=h-r;if(d<4){const w=(4-d)/4*1.6;rx+=dx/h*w;rz+=dz/h*w}};
-  for(const q of W.rocks)push(q[0],q[1],q[2]);
   W.chests.forEach((q,i)=>{if(!q[2]&&i!==A.ch)push(q[0],q[1],1.1)});
-  for(const f of W.fences){const p=segPt(px,pz,f);push(p[0],p[1],0)}
-  const lim=Math.min(R-12,zr-8),pr=Math.hypot(px,pz);if(pr>lim){rx-=px/pr*(pr-lim)/4;rz-=pz/pr*(pr-lim)/4}
+  for(const f of SH.segs(W,px,pz,5)){if(f[4])continue;const p=segPt(px,pz,f);push(p[0],p[1],0)}
+  for(const q of W.ramps)if(Math.hypot(q[0]-px,q[1]-pz)<q[3]){const c=Math.cos(q[2]),sn=Math.sin(q[2]),u=(px-q[0])*sn+(pz-q[1])*c;if(u>-q[3]/2+1)push(q[0],q[1],q[4]/2)}
+  if(!W.br){const lim=Math.min(W.R-12,mode==='classic'?zr-8:W.R-12),pr=Math.hypot(px,pz);if(pr>lim){rx-=px/pr*(pr-lim)/4;rz-=pz/pr*(pr-lim)/4}}
   let dx=gx-s.x,dz=gz-s.z;const dl=Math.hypot(dx,dz)||1;dx=dx/dl+rx*1.4;dz=dz/dl+rz*1.4;
   let want=Math.atan2(dx,dz)+A.err;
   if(A.fear>0&&A.fo&&!A.fo.dead)want=Math.atan2(A.fo.x-s.x,A.fo.z-s.z);
   const da=nrm(want-s.yaw),ad=Math.abs(da);
   let f=ad<.9||sp<3.5?1:0,b=(ad>1.2&&sp>5&&A.sk>.8)?1:0,str=-cl(da*2.4,-1,1);
-  if(sp<1.2&&f>0)A.stk+=DT;else A.stk=Math.max(0,A.stk-DT);                       // stuck on something -> reverse out
+  if(sp<1.2&&f>0&&!(s.hold>0))A.stk+=DT;else A.stk=Math.max(0,A.stk-DT);
   if(A.stk>1.1){A.rev=.9;A.stk=0;A.sd=Math.random()<.5?1:-1}
   if(A.rev>0){A.rev-=DT;f=-1;str=A.sd;b=0}
   const bk=s.inv.findIndex((n,i)=>i>0&&n>0);
-  if(bk>0){                                                                       // use boosts after a short think; nitro when something is ahead, the rest when someone is close
+  if(bk>0){
     A.iu=(A.iu===undefined?2+Math.random()*5:A.iu)-DT;
-    if(A.iu<=0&&(dtg<13||A.iu<-6||(bk===1&&dtg<30))){useItem(s,bk);A.iu=undefined}}
-  s.in={f,s:str,b};
+    if(bk===1){if(A.iu<=0&&(dtg<13||A.iu<-6||dtg<30)){useItem(s,bk);A.iu=undefined}}
+    else if(t&&A.iu<=0&&dtg<(bk===3?55:40)&&Math.abs(nrm(Math.atan2(t.x-s.x,t.z-s.z)-s.yaw))<(bk===3?.12:.16)){useItem(s,bk);A.iu=undefined}
+    else if(A.iu<-25)A.iu=-6}
+  s.in={f,s:str,b,g:SH.autoGear(s)};
 }
 
-// ---------- admin panel (press L in game): its own login, not tied to your in-game name ----------
+// ---------- admin panel (press L in game) ----------
 const loginFails=new Map();
 function adminLogin(c,m){
   const now=Date.now(),f=loginFails.get(c.ip)||{n:0,t:0};
   if(f.t>now)return send(c,{t:'aok',ok:0,lock:Math.ceil((f.t-now)/1000)});
   if(safeEq(m.u||'',ADMIN_USER)&safeEq(m.p||'',ADMIN_PASS)){c.admin=true;loginFails.delete(c.ip);send(c,{t:'aok',ok:1});console.log(new Date().toISOString()+'  ADMIN login: '+c.name+' ('+c.ip+')');return}
-  if(++f.n>=5){f.n=0;f.t=now+60000}                                   // 5 wrong tries = locked out for 60 s
+  if(++f.n>=5){f.n=0;f.t=now+60000}
   loginFails.set(c.ip,f);send(c,{t:'aok',ok:0,lock:f.t>now?60:0});
 }
-// row: [key, name, human, state(0 dead,1 alive,2 spectating), kills, km/h, frozen, speed x, god, pirate, big sheep, isAdmin]
 function adminList(){
   const out=[];
   for(const c of clients){if(!c.ready)continue;const s=c.sheep;
@@ -314,14 +489,15 @@ function adminOp(c,m){
     if(tc){if(tc===c)return;send(tc,{t:'kick'});setTimeout(()=>tc.sock.destroy(),200);bcast({t:'e',m:tc.name+' was kicked.'})}
     else{sheep=sheep.filter(o=>o!==s);bcast({t:'e',m:s.name+' was kicked.'});roster()}
     return}
-  if(op==='pirate'&&tc){tc.pirate=!!m.v;send(tc,{t:'cfg',pirate:tc.pirate});return}
+  if(op==='pirate'&&tc){tc.pirate=!!m.v;send(tc,{t:'cfg',pirate:tc.pirate,u:unlocked(tc.name,tc.pirate),sk:tc.sk});return}
   if(!s)return;
   if(op==='set'){const v=+m.v;
-    if(m.k==='spd')s.spd=cl(v||1,.2,3);                               // speed multiplier
-    else if(m.k==='frz')s.frz=v?1:0;                                  // frozen: no W/S, steering only
-    else if(m.k==='god')s.god=v?1:0;                                  // can't be tipped, storm ignores them
-    else if(m.k==='heavy')s.heavy=v?1e9:0;                            // permanent big sheep
-  }else if(op==='give'){const k=m.k|0;if(k===1){s.inv[k]=Math.min(3,s.inv[k]+1);sendInv(s)}}
+    if(m.k==='spd')s.spd=r1(cl(v||1,.2,3));
+    else if(m.k==='frz')s.frz=v?1:0;
+    else if(m.k==='god')s.god=v?1:0;
+    else if(m.k==='heavy')s.heavy=v?1e9:0;
+  }else if(op==='add'&&m.k==='spd')s.spd=r1(cl((s.spd||1)+(+m.v||0),.2,3));      // speed +0.1 / -0.1 from the current value
+  else if(op==='give'){const k=m.k|0;if(k>=1&&k<=3){s.inv[k]=Math.min(3,s.inv[k]+1);sendInv(s)}}
   else if(op==='kill')die(s);
   else if(op==='revive'&&s.dead&&state==='play'){
     s.dead=false;s.tx=s.tz=s.wx=s.wz=s.vx=s.vz=0;s.stT=0;drones=drones.filter(d=>d.id!==s.id);
@@ -330,24 +506,21 @@ function adminOp(c,m){
 }
 
 // ---------- server-side admin console ----------
-// Use it from the shell on the machine that runs the server:   node admin.js        (interactive)
-//                                                                node admin.js list  (one command)
-// It talks to the running server through a unix socket (.admin.sock, owner-only), so it works even if the server runs in the background
-// (systemd, pm2, nohup). If you start the server in a normal terminal you can also just type the commands right there.
 const HELP=['Commands (<who> = player/bot name or the key from "list", e.g. Dolly or c1 / s3):',
   '  status                  server + round info',
   '  list                    everyone in the game',
   '  say <text>              big message to all players',
-  '  newround                restart with a fresh map',
+  '  newround                end this round, go to the map/mode vote',
   '  kick <who>',
   '  kill <who>              tip over        revive <who>',
   '  tp <who>                send to centre',
   '  god <who> [on|off]      cannot be tipped, storm ignores them',
   '  freeze <who> [on|off]   steering only',
   '  big <who> [on|off]      permanent big sheep',
-  '  speed <who> <0.2-3>     speed multiplier',
-  '  give <who> [nitro]      add one nitro',
-  '  pirate <who> [on|off]   free nitro + golden fleece (players only)'].join('\n');
+  '  speed <who> <x|+d|-d>   speed multiplier: "speed Dolly 1.5" sets it, "speed Dolly +0.1" changes it',
+  '  give <who> [nitro|gun|rpg]   add one of that item (default nitro)',
+  '  skin <name> <id|all>    unlock a skin for a player name (white black gold kart mx7 f599)',
+  '  pirate <who> [on|off]   free nitro, gun and RPG + all skins (players only)'].join('\n');
 function target(q){
   if(!q)return{err:'Who? Use a name or a key from "list".'};
   const rows=adminList(),lq=q.toLowerCase();
@@ -359,11 +532,14 @@ function target(q){
 function consoleCmd(line){
   const a=String(line||'').trim().split(/\s+/).filter(Boolean),cmd=(a.shift()||'').toLowerCase();
   if(!cmd||cmd==='help'||cmd==='?')return HELP;
-  if(cmd==='status'){const o=status();return 'state '+o.state+', time '+o.t+'s, round '+o.round+', theme '+o.theme+'\n'+o.online+' online, '+o.players+' players in the round, '+o.bots+' bots'}
+  if(cmd==='status'){const o=status();return 'state '+o.state+', time '+o.t+'s, round '+o.round+', map '+o.map+', mode '+o.mode+'\n'+o.online+' online, '+o.players+' players in the round, '+o.bots+' bots'}
   if(cmd==='list'||cmd==='ls'){const rows=adminList();if(!rows.length)return'Nobody is here.';
-    return rows.map(r=>(r[0]+'          ').slice(0,6)+(r[1]+'              ').slice(0,14)+(r[2]?'player ':'bot    ')+['dead ','alive','spec '][r[3]]+'  kills '+r[4]+'  '+r[5]+' km/h'+(r[6]?'  FROZEN':'')+(r[8]?'  GOD':'')+(r[10]?'  BIG':'')+(r[9]?'  PIRATE':'')+(r[11]?'  ADMIN':'')+(r[7]!==1?'  x'+r[7]:'')).join('\n')}
+    return rows.map(r=>(r[0]+'          ').slice(0,6)+(r[1]+'              ').slice(0,14)+(r[2]?'player ':'bot    ')+['dead ','alive','spec '][r[3]]+'  score '+r[4]+'  '+r[5]+' km/h'+(r[6]?'  FROZEN':'')+(r[8]?'  GOD':'')+(r[10]?'  BIG':'')+(r[9]?'  PIRATE':'')+(r[11]?'  ADMIN':'')+(r[7]!==1?'  x'+r[7]:'')).join('\n')}
   if(cmd==='say'){const t=a.join(' ').slice(0,120);if(!t)return'Usage: say <text>';bcast({t:'e',m:t,big:1});return'Sent.'}
-  if(cmd==='newround'){if(!ready().length)return'Nobody is online.';startRound();return'New round started.'}
+  if(cmd==='newround'){if(!ready().length)return'Nobody is online.';startVote();return'Vote started.'}
+  if(cmd==='skin'){const n=cleanName(a[0]),w=(a[1]||'').toLowerCase();if(!n||!w)return'Usage: skin <name> <id|all>';
+    const ids=w==='all'?SKINS.map((_,i)=>i).slice(1):[SKINS.findIndex(k=>k.id===w)];if(ids[0]<0)return'Skins: '+SKINS.map(k=>k.id).join(' ');
+    ids.forEach(i=>unlock(n,i));clients.forEach(c=>{if(c.ready&&nkey(c.name)===nkey(n))send(c,{t:'cfg',pirate:c.pirate,u:unlocked(c.name,c.pirate),sk:c.sk})});return'Unlocked for '+n+'.'}
   if(!['kick','kill','revive','tp','god','freeze','big','speed','give','pirate'].includes(cmd))return'Unknown command "'+cmd+'". Type help.';
   const T=target(a[0]);if(T.err)return T.err;
   const r=T.row,id=r[0],flag=i=>{const v=(a[1]||'').toLowerCase();return v==='on'||v==='1'?1:v==='off'||v==='0'?0:(r[i]?0:1)};
@@ -373,8 +549,10 @@ function consoleCmd(line){
   if(cmd==='kill'||cmd==='revive'){if(state!=='play')return'Only works while a round is running.';adminOp(null,{id,op:cmd});return(cmd==='kill'?'Tipped ':'Revived ')+r[1]+'.'}
   if(cmd==='tp'){adminOp(null,{id,op:'tp'});return r[1]+' sent to the centre.'}
   if(cmd==='god'||cmd==='freeze'||cmd==='big'){const v=flag(cmd==='god'?8:cmd==='freeze'?6:10);adminOp(null,{id,op:'set',k:cmd==='freeze'?'frz':cmd==='big'?'heavy':'god',v});return r[1]+' '+cmd+': '+(v?'ON':'OFF')}
-  if(cmd==='speed'){const v=+a[1];if(!(v>0))return'Usage: speed <who> <0.2-3>';adminOp(null,{id,op:'set',k:'spd',v});return r[1]+' speed x'+cl(v,.2,3)}
-  if(cmd==='give'){if(a[1]&&!/^(nitro|1)$/i.test(a[1]))return'The only boost is nitro.';adminOp(null,{id,op:'give',k:1});return'Gave '+r[1]+' a nitro.'}
+  if(cmd==='speed'){const t=a[1]||'',v=+t;if(!t||isNaN(v))return'Usage: speed <who> <x|+d|-d>';
+    if(/^[+-]/.test(t))adminOp(null,{id,op:'add',k:'spd',v});else adminOp(null,{id,op:'set',k:'spd',v});
+    const row=adminList().find(x=>x[0]===id);return r[1]+' speed x'+(row?row[7]:'?')}
+  if(cmd==='give'){const w=(a[1]||'nitro').toLowerCase(),k={nitro:1,1:1,gun:2,2:2,rpg:3,3:3}[w];if(!k)return'Items: nitro, gun, rpg.';adminOp(null,{id,op:'give',k});return'Gave '+r[1]+' a '+ITEMS[k]+'.'}
 }
 const SOCK=process.env.ADMIN_SOCK||path.join(DIR,'.admin.sock');
 try{fs.unlinkSync(SOCK)}catch(e){}
@@ -384,55 +562,78 @@ const asrv=net.createServer(s=>{let b='';s.on('error',()=>{});
 asrv.on('error',e=>console.error('Admin console socket unavailable ('+e.message+'). The in-game panel still works.'));
 asrv.listen(SOCK,()=>{try{fs.chmodSync(SOCK,0o600)}catch(e){}});
 const bye=()=>{try{fs.unlinkSync(SOCK)}catch(e){}};process.on('exit',bye);['SIGINT','SIGTERM'].forEach(g=>process.on(g,()=>process.exit(0)));
-if(process.stdin.isTTY){const rl=readline.createInterface({input:process.stdin});rl.on('line',l=>{const o=consoleCmd(l);if(o)console.log(o)})}
+if(process.stdin.isTTY){const rli=readline.createInterface({input:process.stdin});rli.on('line',l=>{const o=consoleCmd(l);if(o)console.log(o)})}
 
 // ---------- round flow ----------
-function zoneNow(){const e=ROUND-roundT;if(e<=ZONE_T0)return R;return R-(R-ZONE_MIN)*Math.min(1,(e-ZONE_T0)/(ZONE_T1-ZONE_T0))}
+function zoneNow(){const e=ROUND-roundT,R0=W.br?260:W.R;if(e<=ZONE_T0)return R0;return R0-(R0-ZONE_MIN)*Math.min(1,(e-ZONE_T0)/(ZONE_T1-ZONE_T0))}
 function endRound(msg,win){
+  if(state!=='play')return;
   state='over';stT=OVER;bcast({t:'e',m:msg,big:1});
   if(win&&win.human&&win.c)win.c.wins++;
-  const l=[...sheep].sort((a,b)=>((+a.dead)-(+b.dead))||((a.dT||0)-(b.dT||0)));          // alive first, then whoever lasted longest
-  bcast({t:'end',w:win?win.name:'',l:l.slice(0,8).map(s=>[s.name,s.k,s.human?1:0,s.dead?0:1])});
+  const l=mode==='classic'?[...sheep].sort((a,b)=>((+a.dead)-(+b.dead))||((a.dT||0)-(b.dT||0))):
+    mode==='bomb'?[...sheep].sort((a,b)=>a.k-b.k):[...sheep].sort((a,b)=>(b.role===3)-(a.role===3)||b.k-a.k);
+  bcast({t:'end',w:win?win.name:'',md:mode,l:l.slice(0,8).map(s=>[s.name,s.k,s.human?1:0,s.dead?0:1])});
+}
+function playTick(){
+  roundT-=DT;playEl+=DT;
+  const al=sheep.filter(s=>!s.dead),ah=al.filter(s=>s.human);
+  if(!ah.length)return endRound('Round over',null);
+  if(mode==='classic'){
+    if(!stormMsg&&ROUND-roundT>=ZONE_T0){stormMsg=true;bcast({t:'e',m:'THE STORM IS CLOSING IN',big:1})}
+    if(sheep.length>1&&al.length<=1)endRound(ah[0].name+' wins!',ah[0]);
+    else if(roundT<=0)endRound("Time's up!",null);
+  }else if(mode==='tag'){
+    if(phase===1){
+      if(!sheep.some(s=>s.role===1)){const l=sheep.filter(s=>s.role===0);if(l.length){const s=l[(Math.random()*l.length)|0];s.role=1;if(s.c)send(s.c,{t:'e',m:'YOU ARE IT',big:1})}}
+      if(roundT<=0)endRound('Time up - RUNNERS WIN',null);
+    }else{
+      ph2Hold=Math.max(0,ph2Hold-DT);
+      const p=sheep.find(s=>s.role===3);
+      if(!p)endRound('The prey left',null);
+      else if(roundT<=0)endRound(p.name+' survived! PREY WINS',p);
+    }
+  }else if(mode==='bomb'){
+    bombStep();
+    if(roundT<=0){const mn=Math.min(...sheep.map(s=>s.k)),l=sheep.filter(s=>s.k===mn),w=l[(Math.random()*l.length)|0];endRound(w.name+' wins (fewest booms)',w)}
+  }
 }
 function tick(){
   const now=Date.now();
   if(tn%15===0)adminPush();
   for(const c of clients){if(!c.ready)continue;
-    let n=c.q.length>3?2:1;while(n--&&c.q.length){const i=c.q.shift();c.in=i;c.ack=i.q}   // one input per tick, catch up if backed up
-    if(now-c.lastIn>400)c.in={f:0,s:0,b:0,q:c.ack}}                                   // tab hidden / lagging out: let go of the keys
+    let n=c.q.length>3?2:1;while(n--&&c.q.length){const i=c.q.shift();c.in=i;c.ack=i.q}
+    if(now-c.lastIn>400)c.in={f:0,s:0,b:0,g:c.in.g||1,q:c.ack}}
+  if(state==='vote')return voteTick();
   const play=state==='play';
-  W.lock=!play;                                                                            // chests only open during the round
-  if(play)zr=zoneNow();
+  W.lock=!play;
+  if(play&&mode==='classic')zr=zoneNow();
   for(let i=0;i<W.chests.length;i++){const c=W.chests[i];if(c[2]&&(c[3]-=DT)<=0){c[2]=0;c[3]=0;bcast({t:'k',i,o:0})}}
   if(play)for(const s of sheep)if(!s.dead&&!s.human)ai(s);
   for(const s of sheep)move(s,play);
-  collide();
+  collide();projStep();
   drones=drones.filter(d=>clients.has(d.c));drones.forEach(droneStep);
   drones=drones.filter(d=>{if(d.boom)explode(d);return !d.boom});
-  if(state==='count'){if((stT-=DT)<=0){state='play';bcast({t:'e',m:'GO!',big:1})}}
-  else if(state==='play'){
-    roundT-=DT;
-    if(!stormMsg&&ROUND-roundT>=ZONE_T0){stormMsg=true;bcast({t:'e',m:'THE STORM IS CLOSING IN',big:1})}
-    const al=sheep.filter(s=>!s.dead),ah=al.filter(s=>s.human);
-    if(!ah.length)endRound('Round over',null);
-    else if(sheep.length>1&&al.length<=1)endRound(ah[0].name+' wins!',ah[0]);
-    else if(roundT<=0)endRound("Time's up!",null);
-  }else if(state==='over'&&(stT-=DT)<=0)startRound();
+  if(state==='count'){if((stT-=DT)<=0){state='play';playEl=0;bcast({t:'e',m:'GO!',big:1})}}
+  else if(state==='play')playTick();
+  else if(state==='over'&&(stT-=DT)<=0)startVote();
 }
 function snap(){
   const al=sheep.filter(s=>!s.dead);
-  const o={t:'s',st:state,c:Math.ceil(state==='play'?roundT:stT),n:al.length,zr:r2(zr),
-    s:al.map(s=>[s.id,r2(s.x),r2(s.z),r3(s.yaw),r3(s.tx),r3(s.tz),r2(s.vx),r2(s.vz),r2(s.run),r1(s.nitro),r1(Math.min(99,s.iron)),r1(Math.min(99,s.heavy)),r2(s.spd),s.frz?1:0,r1(s.stT)]),
+  const o={t:'s',st:state,c:Math.ceil(state==='play'?roundT:stT),n:al.length,zr:r2(zr),md:mode,ph:phase,el:r1(playEl),
+    s:al.map(s=>[s.id,r2(s.x),r2(s.z),r3(s.yaw),r3(s.tx),r3(s.tz),r2(s.vx),r2(s.vz),r2(s.run),r1(s.nitro),r1(Math.min(99,s.iron)),r1(Math.min(99,s.heavy)),r2(s.spd),s.frz?1:0,r1(s.stT),
+      r2(s.y||0),r2(s.vy||0),s.air?1:0,r2(s.lvy||0),s.gear||1,s.bomb>0?2:s.role,r1(s.hold||0),s.mspd,s.macc,r1(s.bomb||0),s.sk|0]),
     d:drones.map(d=>[d.id,r2(d.x),r2(d.y),r2(d.z),r3(d.yaw)]),
-    m:mines.map(m=>[m.id,r2(m.x),r2(m.z),m.arm>0?0:1])};
+    m:[],
+    p:projs.map(p=>[p.id,r2(p.x),r2(p.z),p.k,r3(p.yaw)])};
   for(const c of clients)if(c.ready){o.a=c.ack;send(c,o)}
 }
+W=genWorld('snow');
 let acc=0,lt=Date.now();
-setInterval(()=>{                                               // fixed 60 Hz sim, 30 Hz snapshots
+setInterval(()=>{
   const n=Date.now();acc=Math.min(acc+(n-lt)/1000,.25);lt=n;
-  if(!ready().length){state='idle';sheep=[];drones=[];mines=[];acc=0;return}
-  if(state==='idle')startRound();
-  while(acc>=DT){acc-=DT;tick();if(++tn%2===0)snap()}
+  if(!ready().length){state='idle';sheep=[];drones=[];projs=[];acc=0;return}
+  if(state==='idle')startVote();
+  while(acc>=DT){acc-=DT;tick();if(++tn%2===0&&state!=='vote')snap()}
 },8);
 
 srv.listen(PORT,'0.0.0.0',()=>{
