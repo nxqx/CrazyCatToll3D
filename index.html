@@ -392,15 +392,11 @@ function kartMesh(h,human){
   cyl(k,.08,.2,ch,.2,.26,.5,null,12);cyl(k,.03,.04,blk,.2,.37,.5,null,8);                                   // metal fuel tank
   const seat=SM(0x7c8288,60);box(k,.42,.03,.38,seat,0,.17,-.36,-.08);box(k,.42,.5,.03,seat,0,.43,-.58,-.35);box(k,.03,.32,.38,seat,.21,.3,-.4);box(k,.03,.32,.38,seat,-.21,.3,-.4);
   T([0,.19,.6],[0,.5,.2],.018);                                                                               // steering column
-  const sw=new THREE.Group();sw.position.set(0,.52,.17);sw.rotation.x=-1.05;k.add(sw);const swi=new THREE.Group();sw.add(swi);
+  const sw=new THREE.Group();sw.position.set(0,.52,.17);sw.rotation.x=.66;k.add(sw);const swi=new THREE.Group();sw.add(swi);   // wheel square to the steering column, facing the driver
   swi.add(new THREE.Mesh(new THREE.TorusGeometry(.15,.017,6,20),blk));[0,2.1,4.2].forEach(a=>{const s=box(swi,.15,.02,.012,al,Math.cos(a)*.07,Math.sin(a)*.07,0);s.rotation.z=a});
   cyl(swi,.03,.03,al,0,0,0,'z',10);ud.sw=swi;
   [1,-1].forEach(s=>{wheel(k,s*.66,.16,.8,.16,.13,1,ud);wheel(k,s*.74,.17,-.72,.17,.21,0,ud)});
-  const drv=new THREE.Group();k.add(drv);ud.drv=drv;                                                         // a little sheep at the wheel
-  const wl=new THREE.Mesh(gB,PH(new THREE.Color().setHSL(.11+h*.03,.4,.78).getHex(),TS));wl.scale.set(.26,.3,.24);wl.position.set(0,.45,-.36);drv.add(wl);
-  const hm=new THREE.Mesh(new THREE.SphereGeometry(.16,10,8),SM(new THREE.Color().setHSL(human?(h+.5)%1:.0,.8,.5).getHex(),80));hm.position.set(0,.82,-.3);drv.add(hm);
-  box(drv,.2,.06,.04,blk,0,.82,-.15);
-  k.scale.setScalar(1.25);aura(g,.9);Object.assign(ud,{eye:[0,.85*1.25,-.3*1.25],lk:-1.5,ly:2.2,cd:5.6,chh:2.1,ca:1.5,cy:.55});return g}
+  k.scale.setScalar(1.25);aura(g,.9);Object.assign(ud,{eye:[0,.85*1.25,-.3*1.25],lk:-1.5,ly:2.2,cd:5.6,chh:1.6,ca:1.5,cy:.5});return g}
 const CARS={
   mx7:{col:0xe2b416,L:[[-1.95,.25],[1.95,.25],[2.15,.34],[2.17,.5],[2.05,.62],[1.4,.74],[.45,.84],[.43,.5],[-1.18,.5],[-1.2,.86],[-1.85,.86],[-2.12,.8],[-2.15,.55],[-2.05,.3]],w:1.66,
     G:[[.48,.82],[-.2,1.19],[-.85,1.22],[-1.5,1.0],[-1.9,.84],[-1.9,.8],[.48,.8]],gw:1.24,roof:[1.14,1.215,-.52,.62],wz:[1.25,-1.2],wr:.32,tw:.26,wx:.78,cal:0x8a1010,eye:[.34,1.0,-.42],dash:.4},
@@ -436,7 +432,7 @@ function carMesh(sk){
   swi.add(new THREE.Mesh(new THREE.TorusGeometry(.18,.024,6,22),blk));[0,2.1,4.2].forEach(a=>{const s=box(swi,.17,.03,.02,mHub,Math.cos(a)*.08,Math.sin(a)*.08,0);s.rotation.z=a});
   cyl(swi,.06,.05,mHub,0,0,-.01,'z',12);ud.sw=swi;tube(g,[C.eye[0],C.G[0][1]+.04,C.dash-.28],[C.eye[0],C.G[0][1]-.05,C.dash],.03,blk);
   [1,-1].forEach(s=>{wheel(g,s*C.wx,C.wr,C.wz[0],C.wr,C.tw,1,ud,C.cal);wheel(g,s*C.wx,C.wr,C.wz[1],C.wr,C.tw,0,ud,C.cal)});
-  aura(g,1.35);Object.assign(ud,{eye:C.eye,lk:-.16,ly:2.3,cd:7.6,chh:2.5,ca:2,cy:.75});return g}
+  aura(g,1.35);Object.assign(ud,{eye:C.eye,lk:-.16,ly:2.3,cd:7.6,chh:3.3,ca:2,cy:1.0});return g}
 function mkMesh(sk,h,human){const t=(SKINS[sk]||SKINS[0]).t;return t===0?sheepMesh(sk,h,human):t===1?kartMesh(h,human):carMesh(sk)}
 function label(txt,y,col){const c=document.createElement('canvas');c.width=128;c.height=24;const x=c.getContext('2d');x.font='bold 16px monospace';x.textAlign='center';
   x.fillStyle='#000';x.fillText(txt,65,19);x.fillStyle=col||'#ffb000';x.fillText(txt,64,18);
@@ -782,7 +778,7 @@ function camFeel(s,dt,now,fp){
   CF.aF+=(cl(ax*fx+az*fz,-35,35)-CF.aF)*ka;                                   // + = speeding up
   CF.aL+=(cl(-ax*fz+az*fx,-35,35)-CF.aL)*ka;                                  // + = pulled to the right (turning right)
   CF.aV+=(cl(ay,-40,40)-CF.aV)*ka;                                            // + = pushed up (landing / ramp)
-  const m=CAMFX,kS=kind==='sheep'?55:75,cS=kind==='sheep'?8:10;             // a bit softer neck on the sheep
+  const m=CAMFX*.45,kS=kind==='sheep'?55:75,cS=kind==='sheep'?8:10;       // .45 = overall drag strength (was 1, too much); softer neck on the sheep
   // drag: the head lags the body. Speed up -> head back, brake -> head forward, turn -> head outward, land -> head dips
   const lon=sprStep(S.lon,-CF.aF*G.lon*m,kS,cS,dt),lat=sprStep(S.lat,-CF.aL*G.lat*m,kS,cS,dt),ver=sprStep(S.ver,-CF.aV*G.ver*m,kS*1.3,cS,dt);
   const pit=sprStep(S.pit,CF.aF*G.pit*m,kS,cS,dt),rol=sprStep(S.rol,CF.aL*G.rol*m,kS,cS,dt);
@@ -799,11 +795,11 @@ function camFeel(s,dt,now,fp){
     sx=(Math.sin(t*37.1)+Math.sin(t*13.9))*.25*bump;sr=(Math.sin(t*5.3)*.004+Math.sin(t*1.4)*.006)*g;
     sp=Math.sin(t*2.1)*.003*g}
   if(!fp){sx=0;sr=0}                                                          // third person: no side wobble or tilt
-  sx*=m;sy*=m;sr*=m;sp*=m;
+  const ms=CAMFX*.25;sx*=ms;sy*=ms;sr*=ms;sp*=ms;                              // .25 = overall sway / shake strength (was 1, too much)
   cam.translateX(lat+sx);cam.translateY(ver+sy);cam.translateZ(-lon);
   cam.rotateX(pit+sp);cam.rotateZ(rol+sr);
   // first person: wider view with speed + a small FOV punch when accelerating
-  const fov=baseFov+(fp?Math.min(v*3.6/220,1)*9*m+cl(CF.aF,-15,15)*.18*m:0);CF.fov+=(fov-CF.fov)*(1-Math.exp(-dt*6));
+  const fov=baseFov+(fp?Math.min(v*3.6/220,1)*6*CAMFX+cl(CF.aF,-15,15)*.08*CAMFX:0);CF.fov+=(fov-CF.fov)*(1-Math.exp(-dt*6));
   if(Math.abs(cam.fov-CF.fov)>.02){cam.fov=CF.fov;cam.updateProjectionMatrix()}}
 const cache={},T=(id,t)=>{if(cache[id]!==t){cache[id]=t;$(id).textContent=t}};
 const mmc=$('mm').getContext('2d');
