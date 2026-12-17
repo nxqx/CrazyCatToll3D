@@ -1,6 +1,6 @@
 {
   "name": "crazycattoll3d",
-  "version": "4.1.0",
+  "version": "5.0.0",
   "private": true,
   "scripts": { "start": "node server.js", "admin": "node admin.js" },
   "engines": { "node": ">=18" }

@@ -1,3 +1,4 @@
-.secret
 node_modules
 .admin.sock
+.secret
+skins.json
