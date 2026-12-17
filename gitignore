@@ -2,3 +2,5 @@ node_modules
 .admin.sock
 .secret
 skins.json
+accounts.json
+accounts.json.tmp

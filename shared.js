@@ -15,41 +15,55 @@ const SKINS=[
   {id:'white',n:'WHITE SHEEP',t:0,spd:1,acc:1,brk:1,res:.6,r:1.1,m:1},
   {id:'black',n:'BLACK SHEEP',t:0,spd:1,acc:1,brk:1,res:.6,r:1.1,m:1},
   {id:'gold', n:'GOLD SHEEP', t:0,spd:1,acc:1,brk:1,res:.6,r:1.1,m:1},
-  {id:'kart', n:'GOKART',     t:1,spd:1.5,acc:2,brk:3,res:.85,r:1.3,m:1.3,idle:2400,red:14000,fire:1,vmax:160},
-  {id:'mx7',  n:'MX7',        t:2,spd:2,acc:1.7,brk:2.8,res:.7,r:1.5,m:2,idle:850,red:8000,fire:3,vmax:280},
-  {id:'f599', n:'599 EVO',    t:2,spd:2,acc:1.7,brk:2.8,res:.7,r:1.5,m:2,idle:900,red:8400,fire:6,vmax:340}];
+  {id:'kart', n:'GOKART',     t:1,spd:1.5,acc:2,brk:3,res:.85,r:1.3,m:1.3,idle:2200,red:13500,fire:1,vmax:160,ng:3},
+  {id:'rc',   n:'RACECAR',    t:2,spd:2.4,acc:2.1,brk:3.3,res:.75,r:1.5,m:1.7,idle:4200,red:15500,fire:5,vmax:400,ng:6},   // open-wheel V10, faster than the 599
+  {id:'f599', n:'599XX EVO',  t:2,spd:2,acc:1.7,brk:2.8,res:.7,r:1.5,m:2,idle:1000,red:9000,fire:6,vmax:340,ng:6}];          // V12
 const GT=[0,.25,.4,.55,.7,.85,1],GA=[0,1.45,1.25,1.08,.93,.8,.7];   // car gears: top speed share, pull
+const GTK=[0,.45,.75,1],GAK=[0,1.4,1.12,.9];                       // gokart: 3 gears
 const skOf=s=>SKINS[s.sk|0]||SKINS[0];
+const gears=K=>K.t===1?{n:3,T:GTK,A:GAK}:{n:6,T:GT,A:GA};
 const tipK=s=>(1-skOf(s).res)/.4;                                 // sheep = 1, car = .75, gokart = .375
-function autoGear(s){const K=skOf(s),v=Math.hypot(s.vx,s.vz),top=VMAX*K.spd*(s.spd||1)*(s.mspd||1);
-  for(let g=1;g<6;g++)if(v<top*GT[g]*.9)return g;return 6}
-function rpmOf(s,g,thr){const K=skOf(s);if(!K.t)return 0;const v=Math.hypot(s.vx,s.vz),top=VMAX*K.spd*(s.spd||1)*(s.mspd||1);
-  if(K.t===1){const r=v/top;return K.idle+(K.red-K.idle)*cl(Math.max(r*.95,thr?.55+r*.4:r*.8),0,1)}   // gokart: one fixed CVT
-  return K.idle+(K.red-K.idle)*cl(v/(top*GT[g||1]),0,1.03)}
+function autoGear(s){const K=skOf(s),G=gears(K),v=Math.hypot(s.vx,s.vz),top=VMAX*K.spd*(s.spd||1)*(s.mspd||1);
+  for(let g=1;g<G.n;g++)if(v<top*G.T[g]*.9)return g;return G.n}
+// clutch in: the engine revs freely with the throttle
+function rpmOf(s,g,thr,clutch){const K=skOf(s);if(!K.t)return 0;const G=gears(K),v=Math.hypot(s.vx,s.vz),top=VMAX*K.spd*(s.spd||1)*(s.mspd||1);
+  if(clutch)return K.idle+(K.red-K.idle)*cl(thr||0,0,1)*.97;
+  const gg=g===undefined?1:g|0;
+  return K.idle+(K.red-K.idle)*cl(v/(top*(gg<=0?REV:G.T[cl(gg,1,G.n)])),0,1.03)}
+const REV=.22;                                                     // reverse gear: top speed share
 
-// s: {x,z,yaw,vx,vz,run,tx,tz,nitro,spd,frz,sk,mspd,macc,hold,air}   i: {f:-1..1, s:-1..1, b:0|1, g:1..6}
-// f=W/S, s=D/A, b=Space handbrake, g=gear (cars only, manual without clutch)
+// s: {x,z,yaw,vx,vz,run,tx,tz,nitro,spd,frz,sk,mspd,macc,hold,air}   i: {f:-1..1, s:-1..1, b:0|1, g:0..6, c:0|1}
+// f=W/S, s=D/A, b=Space handbrake, g=gear (0 = R, cars 1-6, gokart 1-3), c=clutch (no drive while held)
+// vehicles: W drives (backwards in R), S only brakes. Sheep: S still walks backwards.
 function drive(s,i,dt){
   const K=skOf(s),veh=K.t>0,car=K.t===2,fx=Math.sin(s.yaw),fz=Math.cos(s.yaw),lx=fz,lz=-fx;
   const hold=(s.hold||0)>0,frz=!!s.frz||hold;
   s.hold=Math.max(0,(s.hold||0)-dt);
-  if(frz)i={f:0,s:hold?0:i.s,b:0,g:i.g};
+  if(frz)i={f:0,s:hold?0:i.s,b:0,g:i.g,c:i.c};
   s.nitro=Math.max(0,(s.nitro||0)-dt);
   if(s.air){s.yaw-=i.s*.5*dt;s.x+=s.vx*dt;s.z+=s.vz*dt;s.run=Math.max(0,s.run-.3*dt);return}   // flying off a ramp: no grip
   const m=Math.hypot(s.tx,s.tz),ctl=Math.max(0,1-m/.8),hb=!!i.b&&ctl>.3;
   let vf=s.vx*fx+s.vz*fz,vl=s.vx*lx+s.vz*lz;
   const nk=s.nitro>0?1.3:1,ms=(s.spd||1)*(s.mspd||1)*K.spd,ma=K.acc*(s.macc||1);
   let cap;
-  if(i.f>0&&ctl>.5)s.run+=dt*(car?1:ma);else s.run=Math.max(0,s.run-(hb?.6:i.f<0?3:.7)*dt);
-  if(car){                                                                 // manual gearbox: every gear has its own top speed and pull
-    const g=cl(i.g|0||1,1,6);s.gear=g;cap=VMAX*ms*GT[g]*nk;
-    if(i.f>0){const r=Math.max(0,vf)/Math.max(1,cap),tq=r<.3?.45+r*1.83:1;
-      vf+=Math.min(9*nk*ma*GA[g]*tq,Math.max(0,cap-vf)*6)*ctl*(hb?.8:1)*dt}
+  const clutch=veh&&!!i.c;
+  if(i.f>0&&ctl>.5&&!clutch)s.run+=dt*(veh?1:ma);else s.run=Math.max(0,s.run-(hb?.6:i.f<0?3:.7)*dt);
+  let g=1;
+  if(veh){                                                                 // manual gearbox: every gear has its own top speed and pull
+    const G=gears(K);g=cl(i.g===undefined?1:i.g|0,0,G.n);s.gear=g;
+    if(g===0){cap=VMAX*ms*REV;                                             // R: W drives backwards
+      if(i.f>0&&!clutch)vf-=Math.min(7*ma,Math.max(0,cap+vf)*6)*ctl*(hb?.8:1)*dt;
+      if(vf<-cap-1.5&&!clutch)vf+=(-cap-vf)*.5*dt}                         // too fast backwards: engine holds it back
+    else{cap=VMAX*ms*G.T[g]*nk;
+      if(i.f>0&&!clutch){const r=Math.max(0,vf)/Math.max(1,cap),tq=r<.3?.45+r*1.83:1;
+        vf+=Math.min(9*nk*ma*G.A[g]*tq,Math.max(0,cap-vf)*6)*ctl*(hb?.8:1)*dt}}
+    if(clutch)cap=Math.max(cap,vf);                                        // clutch in: no engine braking, just roll
   }else{
     const u=Math.min(1,s.run/3);cap=(VMAX*u*u*(3-2*u)+CREEP*Math.max(0,s.run-3))*nk*ms;
     if(i.f>0)vf+=Math.min(9*nk*ma,Math.max(0,cap-vf)*6)*ctl*(hb?.8:1)*dt}
-  if(i.f<0)vf=vf>0?vf-12*K.brk*dt:Math.max(car?-9:-12,vf-8*Math.min(ma,1.5)*dt);
-  if(vf>cap+1.5&&i.f>=0)vf-=(vf-cap)*(car?.5:.9)*dt;                      // boosts fade / engine braking after a downshift
+  if(i.f<0){if(veh)vf=vf>0?Math.max(0,vf-12*K.brk*dt):Math.min(0,vf+12*K.brk*dt);   // vehicles: S only brakes (reverse is a gear)
+    else vf=vf>0?vf-12*K.brk*dt:Math.max(-12,vf-8*Math.min(ma,1.5)*dt)}
+  if(vf>cap+1.5&&i.f>=0)vf-=(vf-cap)*(veh?.5:.9)*dt;                      // boosts fade / engine braking after a downshift
   vf-=vf*(hb?.2:.22)*dt;
   if(frz){vf-=vf*6*dt;vl-=vl*6*dt}
   s.sl=hb?1:Math.max(0,(s.sl||0)-.55*dt);
@@ -122,6 +136,6 @@ function collideStatic(a,W){
   else{const AR=W.R||R,d=Math.hypot(a.x,a.z);
     if(d>AR-r){const nx=-a.x/d,nz=-a.z/d;a.x=-nx*(AR-r);a.z=-nz*(AR-r);bounce(a,nx,nz)}}
 }
-const api={OPEN_V,DT,R,VMAX,PHYS,GRAV,BC,BH,SKINS,GT,GA,cl,nrm,segPt,skOf,tipK,autoGear,rpmOf,drive,terrain,gh,vert,collideStatic,h3,bkey,prep,bwall,segs};
+const api={OPEN_V,DT,R,VMAX,PHYS,GRAV,BC,BH,SKINS,GT,GA,GTK,GAK,REV,gears,cl,nrm,segPt,skOf,tipK,autoGear,rpmOf,drive,terrain,gh,vert,collideStatic,h3,bkey,prep,bwall,segs};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;else window.SH=api;
 })();

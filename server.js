@@ -4,18 +4,21 @@ const http=require('http'),fs=require('fs'),path=require('path'),crypto=require(
 const SH=require('./shared.js'),{DT,cl,nrm,segPt,SKINS,PHYS,BC}=SH;
 const PORT=+process.env.PORT||3000,DIR=__dirname;
 const BT=[9,9,6,3,2,2,1,0];            // bots by number of human players (index = humans, 7+ = 0)
-const ROUND=180,COUNT=5,OVER=7,VOTE=15; // 3 min rounds, 5 s warm-up, 7 s results, 15 s map + mode vote
+const ROUND=180,COUNT=5,OVER=7,VOTE=10; // 3 min rounds, 5 s warm-up, 7 s results, 10 s map vote then 10 s mode vote (2 s once everyone voted)
+const BOMB_FUSE=60,BOMB_DEAD=10;        // bomb tag: one bomb, 60 s fuse, the holder is dead for 10 s when it goes off
 const SKIN_WINDOW=20;                   // you can still change skin until 20 s after GO
 const TAG1=180,TAG2=120,TAG_FRZ=5;      // tag: 3 min to catch everyone, then the prey has to survive 2 min (after the 5 s freeze)
 const ZONE_T0=40,ZONE_T1=150,ZONE_MIN=26;
-const CHEST_N={snow:8,night:8,back:30},CH_RESPAWN=75,LOOT=.6,TOKEN_ODDS=1750,SKIN_ODDS=.1;
+const CHEST_N={snow:8,night:8,back:30},CH_RESPAWN=75,LOOT=.6,TOKEN_ODDS=1750;
+const ODDS_SHEEP=1/100,ODDS_CAR=1/200,ODDS_KART=1/50;   // skin drops per chest (only skins you don't have yet)
 const ITEMS=['','NITRO','GUN','RPG'],IW=[0,5,3,1.5];
 const GUN_SHOTS=10,GUN_GAP=1/12,BUL_SPD=75,BUL_LIFE=.9,BUL_PUSH=1.7*PHYS;
 const RKT_SPD=42,RKT_LIFE=2.6,RKT_R=13,RKT_PUSH=15*PHYS,RKT_BREAK=6;   // rockets also smash fences / backrooms walls within 6 m
 const MAPS=['snow','night','back'],MAPN={snow:'SNOW',night:'NIGHT',back:'BACKROOMS'};
 const MODES=['classic','tag','bomb'],MODEN={classic:'CLASSIC',tag:'TAG',bomb:'BOMB TAG'};
-const SKW=[0,40,25,20,10,5];                                  // chest skin drop weights (black, gold, gokart, mx7, 599)
 const BOT_SKW=[50,25,10,8,4,3];
+const KART=SKINS.findIndex(k=>k.id==='kart');
+const allowedModes=mp=>mp==='back'?[0,1]:[0,1,2];             // no bomb tag in the backrooms
 const BOTN=['Dolly','Shaun','Lambchop','Woolly','Baaarbara','Ramsey','Fluffy','Mutton','Ewan','Cotton','Ziggy','Nimbus'];
 const ZERO=Object.freeze({f:0,s:0,b:0,g:1});
 const STORM_MAX=10;
@@ -31,12 +34,25 @@ function okPirate(t){const p=String(t||'').split('.');return p.length===3&&p[0]=
 process.on('uncaughtException',e=>console.error('Error:',e.stack||e));
 const cleanName=n=>String(n||'').replace(/[^\w .\-]/g,'').trim().slice(0,12);
 
-// ---------- unlocked skins, saved by player name in skins.json ----------
-const SKF=path.join(DIR,'skins.json');let SKS={};try{SKS=JSON.parse(fs.readFileSync(SKF,'utf8'))||{}}catch(e){}
-let skT=null;const saveSk=()=>{clearTimeout(skT);skT=setTimeout(()=>fs.writeFile(SKF,JSON.stringify(SKS),()=>{}),400)};
+// ---------- accounts: unlocked skins, chosen skin and an optional password, saved by player name in accounts.json ----------
+// { "<lower-case name>": { n: name, u: [unlocked skin ids], sel: chosen skin, salt, hash } }
+const ACF=path.join(DIR,'accounts.json');let ACC={};
+try{ACC=JSON.parse(fs.readFileSync(ACF,'utf8'))||{}}catch(e){if(e.code!=='ENOENT')console.error('Could not read accounts.json: '+e.message)}
+try{const old=JSON.parse(fs.readFileSync(path.join(DIR,'skins.json'),'utf8'))||{};let n=0;         // move the old skins.json over once
+  for(const k in old){const a=ACC[k]||(ACC[k]={n:k,u:[]});for(const i of old[k])if(!a.u.includes(i)){a.u.push(i);n++}}
+  if(n)console.log('Moved '+n+' skin unlocks from skins.json into accounts.json')}catch(e){}
+function saveAccNow(){try{const t=ACF+'.tmp';fs.writeFileSync(t,JSON.stringify(ACC));fs.renameSync(t,ACF)}catch(e){console.error('Could not save accounts.json: '+e.message)}}
+let acT=null;const saveAcc=()=>{clearTimeout(acT);acT=setTimeout(()=>{acT=null;saveAccNow()},300)};
 const nkey=n=>String(n||'').toLowerCase();
-function unlocked(name,pir){if(pir)return SKINS.map((_,i)=>i);return[0,...(SKS[nkey(name)]||[]).filter(i=>i>0&&i<SKINS.length)]}
-function unlock(name,i){const k=nkey(name);if(!k)return;const l=SKS[k]||(SKS[k]=[]);if(!l.includes(i)){l.push(i);saveSk()}}
+const acct=(name,make)=>{const k=nkey(name);if(!k)return null;if(!ACC[k]&&make)ACC[k]={n:name,u:[]};return ACC[k]||null};
+function unlocked(name,pir){if(pir)return SKINS.map((_,i)=>i);const a=acct(name);return[0,...((a&&a.u)||[]).filter(i=>i>0&&i<SKINS.length)]}
+function unlock(name,i){const a=acct(name,true);if(!a)return;if(!a.u.includes(i)){a.u.push(i);saveAcc()}}
+function setSel(name,i){const a=acct(name,true);if(a&&a.sel!==i){a.sel=i;saveAcc()}}
+const pwHash=(pw,salt)=>crypto.scryptSync(String(pw),salt,32).toString('hex');
+function pwOk(a,pw){if(!a||!a.hash)return true;return !!pw&&safeEq(pwHash(pw,a.salt),a.hash)}
+const pwFails=new Map();
+function pwSet(name,pw){const a=acct(name,true);a.salt=crypto.randomBytes(16).toString('hex');a.hash=pwHash(pw,a.salt);saveAcc()}
+console.log(Object.keys(ACC).length+' saved accounts loaded.');
 
 // ---------- http: only these files are ever served ----------
 const FILES={'/':'index.html','/index.html':'index.html','/shared.js':'shared.js','/three.min.js':'three.min.js'};
@@ -66,7 +82,7 @@ srv.on('upgrade',(req,sock)=>{
     crypto.createHash('sha1').update(key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')+'\r\n\r\n');
   sock.setNoDelay(true);sock.setKeepAlive(true,20000);
   const c={sock,id:nextCid++,name:'',ready:false,pirate:false,admin:false,aw:false,ip:String(req.headers['x-forwarded-for']||req.socket.remoteAddress||'').split(',')[0].trim(),
-    wins:0,lastBaa:0,sheep:null,started:false,droned:false,q:[],in:ZERO,ack:0,lastIn:0,buf:Buffer.alloc(0),sk:0,vm:-1,vo:-1,skip:0};
+    wins:0,lastBaa:0,sheep:null,started:false,droned:false,q:[],in:ZERO,ack:0,lastIn:0,buf:Buffer.alloc(0),sk:0,vm:-1,vo:-1,skip:0,denied:false};
   clients.add(c);
   sock.on('data',d=>{c.buf=Buffer.concat([c.buf,d]);if(c.buf.length>65536)return sock.destroy();parse(c)});
   sock.on('close',()=>drop(c));sock.on('error',()=>drop(c));
@@ -142,29 +158,34 @@ function spawn(r0){let x=0,z=0;const rad=W.br?40:W.R-40,mn=W.br?0:18;
   return[x,z]}
 function wpick(w){let r=Math.random()*w.reduce((a,b)=>a+b,0);for(let i=0;i<w.length;i++)if((r-=w[i])<0)return i;return 0}
 function addSheep(c){
-  const id=sid++,sk=c?c.sk:wpick(BOT_SKW),[x,z]=spawn(SKINS[sk].r);
+  const id=sid++,sk=W.br?KART:c?c.sk:wpick(BOT_SKW),[x,z]=spawn(SKINS[sk].r);   // backrooms: everyone drives a gokart
   const s={id,c,human:!!c,name:c?c.name:BOTN[bn++%BOTN.length],hue:Math.random(),x,z,y:0,vy:0,air:0,lvy:0,vx:0,vz:0,yaw:Math.atan2(-x,-z)+(Math.random()-.5),sk,gear:1,
     tx:0,tz:0,wx:0,wz:0,run:0,nitro:0,iron:0,heavy:0,inv:[0,0,0,0],fcd:[0,0,0,0],gunN:0,gunT:0,lastW:'',spd:1,frz:0,god:0,k:0,lastBy:0,lastAt:0,hc:0,stT:0,dead:false,in:ZERO,
-    role:0,hold:0,mspd:1,macc:1,bomb:0,pcd:0,rcd:0};
+    role:0,hold:0,mspd:1,macc:1,bomb:0,pcd:0,rcd:0,resp:0};
   if(c){c.sheep=s;c.started=true;c.q=[];c.in=ZERO;send(c,{t:'you',id});sendInv(s)}
   sheep.push(s);return s;
 }
 function fillBots(){sheep=sheep.filter(s=>s.human);for(let i=BT[Math.min(sheep.length,7)];i>0;i--)addSheep(null);if(mode!=='classic')assignRoles();roster()}
 
-// ---------- vote: map + mode, like CS:GO ----------
+// ---------- vote: first the map (10 s), then the mode (10 s). Everyone voted = 2 s left ----------
+let vph=1,vMap=0;
 function startVote(){
-  state='vote';stT=VOTE;sheep=[];drones=[];projs=[];
+  state='vote';vph=1;stT=VOTE;sheep=[];drones=[];projs=[];
   clients.forEach(c=>{c.vm=-1;c.vo=-1;c.skip=0;c.sheep=null;c.started=false});
-  bcast({t:'r',n:rn,l:[]});bcast({t:'e',m:'VOTE: MAP + MODE',big:1});voteSend();
+  bcast({t:'r',n:rn,l:[]});bcast({t:'e',m:'VOTE THE MAP',big:1});voteSend();
 }
 function tally(k,n){const v=new Array(n).fill(0);ready().forEach(c=>{if(c[k]>=0&&c[k]<n)v[c[k]]++});return v}
-function voteSend(){const vm=tally('vm',3),vo=tally('vo',3);ready().forEach(c=>send(c,{t:'vs',m:vm,o:vo,s:Math.ceil(stT),vm:c.vm,vo:c.vo}))}
-function best(v){const mx=Math.max(...v),l=v.map((n,i)=>n===mx?i:-1).filter(i=>i>=0);return l[(Math.random()*l.length)|0]}
+function voteSend(){const vm=tally('vm',3),vo=tally('vo',3),al=allowedModes(MAPS[vMap]);
+  ready().forEach(c=>send(c,{t:'vs',ph:vph,map:vMap,al,m:vm,o:vo,s:Math.ceil(stT),vm:c.vm,vo:c.vo}))}
+function best(v,ok){const l0=v.map((n,i)=>i).filter(i=>!ok||ok.includes(i)),mx=Math.max(...l0.map(i=>v[i])),l=l0.filter(i=>v[i]===mx);return l[(Math.random()*l.length)|0]}
 function voteTick(){
   stT-=DT;
-  const h=ready();if(h.length&&h.every(c=>c.vm>=0&&c.vo>=0)&&stT>2)stT=2;        // everyone voted: go
+  const h=ready(),k=vph===1?'vm':'vo';if(h.length&&h.every(c=>c[k]>=0)&&stT>2)stT=2;        // everyone voted: 2 s left
   if(tn%15===0)voteSend();
-  if(stT<=0)startRound(MAPS[best(tally('vm',3))],MODES[best(tally('vo',3))]);
+  if(stT>0)return;
+  if(vph===1){vMap=best(tally('vm',3));vph=2;stT=VOTE;clients.forEach(c=>c.vo=-1);
+    bcast({t:'e',m:MAPN[MAPS[vMap]]+' - NOW VOTE THE MODE',big:1});voteSend()}
+  else{const al=allowedModes(MAPS[vMap]);startRound(MAPS[vMap],MODES[best(tally('vo',3),al)])}
 }
 function startRound(mp,md){
   sheep=[];drones=[];projs=[];sid=1;bn=0;rn++;mapId=mp;mode=md;W=genWorld(mp);zr=mode==='classic'&&W.br?260:W.R;stormMsg=false;phase=1;ph2Hold=0;playEl=0;
@@ -183,11 +204,11 @@ function skipCheck(){
 
 // ---------- tag + bomb tag ----------
 const hunterN=n=>n<=4?1:Math.ceil((n-2)/2);              // 2-4 sheep: 1 tagger, 5-6: 2, 7-8: 3 ...
-const fuse=()=>18+Math.random()*10;
+const fuse=()=>BOMB_FUSE;
 function shuffle(a){for(let i=a.length-1;i>0;i--){const j=(Math.random()*(i+1))|0;[a[i],a[j]]=[a[j],a[i]]}return a}
 function assignRoles(){
   sheep.forEach(s=>{s.role=0;s.bomb=0;s.mspd=1;s.macc=1;s.hold=0;s.k=0});
-  const l=shuffle(sheep.slice()),n=hunterN(sheep.length);
+  const l=shuffle(sheep.slice()),n=mode==='bomb'?1:hunterN(sheep.length);      // bomb tag: always just one bomb
   for(let i=0;i<n&&i<l.length-1;i++){if(mode==='tag')l[i].role=1;else l[i].bomb=fuse()}
   sheep.forEach(s=>{if(s.c)send(s.c,{t:'e',m:mode==='tag'?(s.role?'YOU ARE IT - CATCH THEM':'RUN!'):(s.bomb?'YOU HAVE THE BOMB - PASS IT':'AVOID THE BOMB'),big:1})});
   scores();
@@ -217,21 +238,42 @@ function pass(a,b){
   if(b.c)send(b.c,{t:'e',m:'YOU HAVE THE BOMB!',big:1});return true;
 }
 function giveBomb(ex,f){if(mode!=='bomb'||state!=='play'&&state!=='count')return;
-  const l=sheep.filter(s=>!(s.bomb>0)&&s!==ex);if(!l.length)return;const s=l[(Math.random()*l.length)|0];s.bomb=f||fuse();s.pcd=1;
-  if(s.c)send(s.c,{t:'e',m:'YOU GOT A NEW BOMB!',big:1})}
+  if(sheep.some(s=>s.bomb>0))return;                                         // only ever one bomb
+  const l=sheep.filter(s=>!(s.bomb>0)&&s!==ex&&!s.dead);if(!l.length)return;const s=l[(Math.random()*l.length)|0];s.bomb=f||fuse();s.pcd=1;
+  bcast({t:'e',m:s.name+' has the bomb.'});
+  if(s.c)send(s.c,{t:'e',m:'YOU GOT THE BOMB! PASS IT',big:1})}
 function bombStep(){
   for(const s of sheep){s.pcd=Math.max(0,s.pcd-DT);s.rcd=Math.max(0,s.rcd-DT);
-    if(s.bomb>0&&(s.bomb-=DT)<=0){s.bomb=0;s.k++;scores();
+    if(s.dead&&s.resp>0&&(s.resp-=DT)<=0)respawn(s);
+    if(s.bomb>0&&!s.dead&&(s.bomb-=DT)<=0){s.bomb=0;s.k++;scores();
       bcast({t:'x',x:r2(s.x),z:r2(s.z),k:1});bcast({t:'e',m:s.name+' went BOOM. (+1 boom)'});
       for(const o of sheep){if(o===s)continue;const dx=o.x-s.x,dz=o.z-s.z,l=Math.hypot(dx,dz)||1;if(l<14){const f=1-l/14;o.vx+=dx/l*16*f;o.vz+=dz/l*16*f;o.wx+=dx/l*4*f*SH.tipK(o);o.wz+=dz/l*4*f*SH.tipK(o)}}
-      s.hold=1.5;giveBomb(s)}}
+      s.dead=true;s.resp=BOMB_DEAD;                                            // the bomb kills you: out for 10 s, then back in
+      if(s.c)send(s.c,{t:'resp',s:BOMB_DEAD});
+      giveBomb(s)}}
+}
+function respawn(s){
+  const [x,z]=spawn(SKINS[s.sk|0].r);
+  Object.assign(s,{dead:false,resp:0,x,z,y:0,vy:0,air:0,lvy:0,vx:0,vz:0,tx:0,tz:0,wx:0,wz:0,run:0,stT:0,hold:0,rcd:1.5,yaw:Math.atan2(-x,-z)});
+  if(s.c){send(s.c,{t:'you',id:s.id});send(s.c,{t:'e',m:'BACK IN!',big:1})}
 }
 
 function onMsg(c,m){
-  if(m.t==='hello'&&!c.ready){
-    c.name=cleanName(m.name)||'Player'+c.id;c.ready=true;c.pirate=okPirate(m.p);c.lastIn=Date.now();
-    const u=unlocked(c.name,c.pirate);c.sk=u.includes(m.sk|0)?m.sk|0:0;
-    send(c,{t:'cfg',pirate:c.pirate,u,sk:c.sk});
+  if(m.t==='hello'&&!c.ready&&!c.denied){
+    const deny=t=>{c.denied=true;send(c,{t:'deny',m:t});setTimeout(()=>c.sock.end(),150)};
+    const name=cleanName(m.name)||'Player'+c.id,pw=String(m.pw||'').slice(0,64);
+    if(ready().some(o=>nkey(o.name)===nkey(name)))return deny('"'+name+'" IS ALREADY IN THE GAME. PICK ANOTHER NAME.');
+    const a=acct(name),now=Date.now(),f=pwFails.get(c.ip)||{n:0,t:0};
+    if(a&&a.hash){
+      if(f.t>now)return deny('TOO MANY WRONG PASSWORDS. TRY AGAIN IN '+Math.ceil((f.t-now)/1000)+'s.');
+      if(!pwOk(a,pw)){if(++f.n>=5){f.n=0;f.t=now+60000}pwFails.set(c.ip,f);
+        return deny(pw?'WRONG PASSWORD FOR "'+name+'".':'"'+name+'" HAS A PASSWORD. TYPE IT IN THE PASSWORD BOX.')}
+      pwFails.delete(c.ip)}
+    c.name=name;c.ready=true;c.pirate=okPirate(m.p);c.lastIn=Date.now();
+    if(pw&&!(a&&a.hash)){pwSet(name,pw);send(c,{t:'e',m:'PASSWORD SET - "'+name+'" IS NOW YOURS',big:1})}
+    const u=unlocked(c.name,c.pirate),a2=acct(name),want=m.sk!==undefined&&m.sk!==null?m.sk|0:a2&&a2.sel!==undefined?a2.sel:0;
+    c.sk=u.includes(want)?want:u.includes(a2&&a2.sel)?a2.sel:0;
+    send(c,{t:'cfg',pirate:c.pirate,u,sk:c.sk,acct:!!(acct(name)&&acct(name).hash)});
     send(c,wmsg());
     if(state==='idle'){startVote();return bcast({t:'e',m:c.name+' joined.'})}
     if(state==='count'){addSheep(c);fillBots()}
@@ -239,15 +281,19 @@ function onMsg(c,m){
     if(state==='vote')voteSend();
     bcast({t:'e',m:c.name+' joined.'});
   }else if(m.t==='in'&&c.ready){
-    c.q.push({q:m.q|0,f:cl(+m.f||0,-1,1),s:cl(+m.s||0,-1,1),b:m.b?1:0,g:cl(m.g|0,1,6)});if(c.q.length>12)c.q.shift();c.lastIn=Date.now();
+    c.q.push({q:m.q|0,f:cl(+m.f||0,-1,1),s:cl(+m.s||0,-1,1),b:m.b?1:0,g:cl(m.g|0,0,6),c:m.c?1:0});   // g 0 = reverseif(c.q.length>12)c.q.shift();c.lastIn=Date.now();
   }else if(m.t==='use'&&c.ready&&c.sheep)useItem(c.sheep,m.i|0);
   else if(m.t==='baa'&&c.ready&&c.sheep&&!c.sheep.dead&&Date.now()-c.lastBaa>900){c.lastBaa=Date.now();bcast({t:'baa',id:c.sheep.id})}
   else if(m.t==='skin'&&c.ready){const i=m.i|0;
     if(!unlocked(c.name,c.pirate).includes(i))return send(c,{t:'e',m:'SKIN LOCKED'});
-    c.sk=i;
-    if(c.sheep&&!c.sheep.dead){if(canSkin()){c.sheep.sk=i;c.sheep.gear=1;send(c,{t:'e',m:'SKIN: '+SKINS[i].n})}else send(c,{t:'e',m:'SKIN SAVED FOR NEXT ROUND (only in the first '+SKIN_WINDOW+'s)'})}
+    c.sk=i;setSel(c.name,i);
+    if(W.br&&c.sheep)send(c,{t:'e',m:'BACKROOMS = GOKARTS ONLY. '+SKINS[i].n+' SAVED FOR NEXT ROUND'});
+    else if(c.sheep&&!c.sheep.dead){if(canSkin()){c.sheep.sk=i;c.sheep.gear=1;send(c,{t:'e',m:'SKIN: '+SKINS[i].n})}else send(c,{t:'e',m:'SKIN SAVED FOR NEXT ROUND (only in the first '+SKIN_WINDOW+'s)'})}
     else send(c,{t:'e',m:'SKIN: '+SKINS[i].n})}
-  else if(m.t==='vote'&&c.ready&&state==='vote'){const o=c.vm+','+c.vo;if(m.m>=0&&m.m<3)c.vm=m.m|0;if(m.o>=0&&m.o<3)c.vo=m.o|0;if(o!==c.vm+','+c.vo)voteSend()}
+  else if(m.t==='vote'&&c.ready&&state==='vote'){const o=c.vm+','+c.vo;
+    if(vph===1&&m.m>=0&&m.m<3)c.vm=m.m|0;
+    if(vph===2&&allowedModes(MAPS[vMap]).includes(m.o|0)&&m.o>=0)c.vo=m.o|0;
+    if(o!==c.vm+','+c.vo)voteSend()}
   else if(m.t==='skip'&&c.ready&&(state==='play'||state==='count')){c.skip=c.skip?0:1;skipCheck()}
   else if(m.t==='p')send(c,{t:'q',ts:m.ts});
   else if(m.t==='alogin'&&c.ready)adminLogin(c,m);
@@ -308,10 +354,15 @@ function openChest(s,i){
   if(Math.random()<LOOT){const it=pickItem();s.inv[it]=Math.min(3,s.inv[it]+1);if(s.c){sendInv(s);send(s.c,{t:'got',i:it})}}
   else if(s.c)send(s.c,{t:'e',m:'EMPTY CHEST'});
   const c=s.c;
-  if(c&&!c.pirate&&Math.random()<SKIN_ODDS){                                  // skins: saved under your name
-    const u=unlocked(c.name,false),w=SKW.map((x,i)=>u.includes(i)?0:x);
-    if(w.some(x=>x>0)){const i=wpick(w);unlock(c.name,i);send(c,{t:'cfg',pirate:c.pirate,u:unlocked(c.name,false),sk:c.sk});
-      send(c,{t:'e',m:'NEW SKIN: '+SKINS[i].n+'! (B)',big:1});bcast({t:'e',m:s.name+' unlocked '+SKINS[i].n+'!'})}}
+  if(c&&!c.pirate){                                                          // skins: saved under your name. gokart 1/50, sheep 1/100, car 1/200
+    const u=unlocked(c.name,false),lockedOf=t=>SKINS.map((k,i)=>k.t===t&&!u.includes(i)?i:-1).filter(i=>i>=0),pick=l=>l[(Math.random()*l.length)|0];
+    let i=-1;
+    if(Math.random()<ODDS_CAR&&lockedOf(2).length)i=pick(lockedOf(2));
+    else if(Math.random()<ODDS_SHEEP&&lockedOf(0).length)i=pick(lockedOf(0));
+    else if(Math.random()<ODDS_KART&&lockedOf(1).length)i=pick(lockedOf(1));
+    if(i>0){unlock(c.name,i);send(c,{t:'cfg',pirate:c.pirate,u:unlocked(c.name,false),sk:c.sk});
+      send(c,{t:'e',m:'NEW SKIN: '+SKINS[i].n+'! (B)',big:1});bcast({t:'e',m:s.name+' unlocked '+SKINS[i].n+'!'});
+      console.log(new Date().toISOString()+'  '+c.name+' unlocked '+SKINS[i].n)}}
   if(c&&!c.pirate&&crypto.randomInt(TOKEN_ODDS)===0){
     c.pirate=true;send(c,{t:'cfg',pirate:true,u:unlocked(c.name,true),sk:c.sk});send(c,{t:'tok',v:mkPirate()});
     send(c,{t:'e',m:'PIRATESHOPACCESS TOKEN!!! ALL SKINS',big:1});bcast({t:'e',m:s.name+' found the PIRATESHOPACCESS TOKEN!'});
@@ -430,9 +481,9 @@ function ai(s){
   }else{
     // tag / bomb tag: hunters chase the nearest prey, the rest run away from the nearest hunter
     const hunter=o=>mode==='tag'?o.role===1:o.bomb>0,prey=o=>mode==='tag'?(phase===1?o.role===0:o.role===3):!(o.bomb>0)&&o.rcd<=0;
-    if(hunter(s)){let bd=1e9;for(const o of sheep){if(o===s||!prey(o))continue;const d=Math.hypot(o.x-s.x,o.z-s.z);if(d<bd){bd=d;t=o}}
+    if(hunter(s)){let bd=1e9;for(const o of sheep){if(o===s||o.dead||!prey(o))continue;const d=Math.hypot(o.x-s.x,o.z-s.z);if(d<bd){bd=d;t=o}}
       if(t){dtg=bd;chase=true;gx=t.x+t.vx*Math.min(.8,bd/30);gz=t.z+t.vz*Math.min(.8,bd/30)}}
-    else{let bd=1e9,h=null;for(const o of sheep){if(o===s||!hunter(o))continue;const d=Math.hypot(o.x-s.x,o.z-s.z);if(d<bd){bd=d;h=o}}
+    else{let bd=1e9,h=null;for(const o of sheep){if(o===s||o.dead||!hunter(o))continue;const d=Math.hypot(o.x-s.x,o.z-s.z);if(d<bd){bd=d;h=o}}
       if(h&&bd<70){const dx=s.x-h.x,dz=s.z-h.z,l=bd||1;gx=s.x+dx/l*30+(-dz/l)*A.sd*10;gz=s.z+dz/l*30+(dx/l)*A.sd*10;if(Math.random()<.004)A.sd=-A.sd}
       else{if(A.wT<=0){A.wT=4+Math.random()*4;const a=Math.random()*6.283,d=Math.random()*(W.br?150:W.R*.6);A.wx=Math.cos(a)*d;A.wz=Math.sin(a)*d}gx=A.wx;gz=A.wz}
       const lim=W.br?400:W.R-25,rr=Math.hypot(s.x,s.z);if(rr>lim){gx=gx*.3;gz=gz*.3}}
@@ -461,7 +512,8 @@ function ai(s){
     if(bk===1){if(A.iu<=0&&(dtg<13||A.iu<-6||dtg<30)){useItem(s,bk);A.iu=undefined}}
     else if(t&&A.iu<=0&&dtg<(bk===3?55:40)&&Math.abs(nrm(Math.atan2(t.x-s.x,t.z-s.z)-s.yaw))<(bk===3?.12:.16)){useItem(s,bk);A.iu=undefined}
     else if(A.iu<-25)A.iu=-6}
-  s.in={f,s:str,b,g:SH.autoGear(s)};
+  const vehB=SKINS[s.sk|0].t>0,back=f<0&&vehB;                                // vehicles back up in R with W (S only brakes)
+  s.in={f:back?1:f,s:str,b,g:back?0:SH.autoGear(s)};
 }
 
 // ---------- admin panel (press L in game) ----------
@@ -519,7 +571,9 @@ const HELP=['Commands (<who> = player/bot name or the key from "list", e.g. Doll
   '  big <who> [on|off]      permanent big sheep',
   '  speed <who> <x|+d|-d>   speed multiplier: "speed Dolly 1.5" sets it, "speed Dolly +0.1" changes it',
   '  give <who> [nitro|gun|rpg]   add one of that item (default nitro)',
-  '  skin <name> <id|all>    unlock a skin for a player name (white black gold kart mx7 f599)',
+  '  skin <name> <id|all>    unlock a skin for a player name (white black gold kart rc f599)',
+  '  resetpw <name>          remove the password of an account (forgot it)',
+  '  accounts                how many accounts are saved',
   '  pirate <who> [on|off]   free nitro, gun and RPG + all skins (players only)'].join('\n');
 function target(q){
   if(!q)return{err:'Who? Use a name or a key from "list".'};
@@ -540,6 +594,8 @@ function consoleCmd(line){
   if(cmd==='skin'){const n=cleanName(a[0]),w=(a[1]||'').toLowerCase();if(!n||!w)return'Usage: skin <name> <id|all>';
     const ids=w==='all'?SKINS.map((_,i)=>i).slice(1):[SKINS.findIndex(k=>k.id===w)];if(ids[0]<0)return'Skins: '+SKINS.map(k=>k.id).join(' ');
     ids.forEach(i=>unlock(n,i));clients.forEach(c=>{if(c.ready&&nkey(c.name)===nkey(n))send(c,{t:'cfg',pirate:c.pirate,u:unlocked(c.name,c.pirate),sk:c.sk})});return'Unlocked for '+n+'.'}
+  if(cmd==='resetpw'){const ac=acct(cleanName(a[0]||''));if(!ac)return'No account called "'+(a[0]||'')+'".';if(!ac.hash)return ac.n+' has no password.';delete ac.hash;delete ac.salt;saveAcc();return'Password removed for '+ac.n+'.'}
+  if(cmd==='accounts'){const l=Object.values(ACC);return l.length+' accounts, '+l.filter(x=>x.hash).length+' with a password.'}
   if(!['kick','kill','revive','tp','god','freeze','big','speed','give','pirate'].includes(cmd))return'Unknown command "'+cmd+'". Type help.';
   const T=target(a[0]);if(T.err)return T.err;
   const r=T.row,id=r[0],flag=i=>{const v=(a[1]||'').toLowerCase();return v==='on'||v==='1'?1:v==='off'||v==='0'?0:(r[i]?0:1)};
@@ -561,7 +617,7 @@ const asrv=net.createServer(s=>{let b='';s.on('error',()=>{});
     let out;try{out=consoleCmd(b.slice(0,i))}catch(e){out='Error: '+e.message}s.end((out||'')+'\n')})});
 asrv.on('error',e=>console.error('Admin console socket unavailable ('+e.message+'). The in-game panel still works.'));
 asrv.listen(SOCK,()=>{try{fs.chmodSync(SOCK,0o600)}catch(e){}});
-const bye=()=>{try{fs.unlinkSync(SOCK)}catch(e){}};process.on('exit',bye);['SIGINT','SIGTERM'].forEach(g=>process.on(g,()=>process.exit(0)));
+const bye=()=>{try{fs.unlinkSync(SOCK)}catch(e){}if(acT){clearTimeout(acT);saveAccNow()}};process.on('exit',bye);['SIGINT','SIGTERM'].forEach(g=>process.on(g,()=>process.exit(0)));
 if(process.stdin.isTTY){const rli=readline.createInterface({input:process.stdin});rli.on('line',l=>{const o=consoleCmd(l);if(o)console.log(o)})}
 
 // ---------- round flow ----------
@@ -576,7 +632,7 @@ function endRound(msg,win){
 }
 function playTick(){
   roundT-=DT;playEl+=DT;
-  const al=sheep.filter(s=>!s.dead),ah=al.filter(s=>s.human);
+  const al=sheep.filter(s=>!s.dead),ah=sheep.filter(s=>s.human&&(!s.dead||s.resp>0));   // blown up in bomb tag = still in the round
   if(!ah.length)return endRound('Round over',null);
   if(mode==='classic'){
     if(!stormMsg&&ROUND-roundT>=ZONE_T0){stormMsg=true;bcast({t:'e',m:'THE STORM IS CLOSING IN',big:1})}
@@ -602,7 +658,7 @@ function tick(){
   if(tn%15===0)adminPush();
   for(const c of clients){if(!c.ready)continue;
     let n=c.q.length>3?2:1;while(n--&&c.q.length){const i=c.q.shift();c.in=i;c.ack=i.q}
-    if(now-c.lastIn>400)c.in={f:0,s:0,b:0,g:c.in.g||1,q:c.ack}}
+    if(now-c.lastIn>400)c.in={f:0,s:0,b:0,g:c.in.g===undefined?1:c.in.g,q:c.ack}}
   if(state==='vote')return voteTick();
   const play=state==='play';
   W.lock=!play;
