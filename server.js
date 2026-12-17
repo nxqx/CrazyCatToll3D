@@ -281,7 +281,7 @@ function onMsg(c,m){
     if(state==='vote')voteSend();
     bcast({t:'e',m:c.name+' joined.'});
   }else if(m.t==='in'&&c.ready){
-    c.q.push({q:m.q|0,f:cl(+m.f||0,-1,1),s:cl(+m.s||0,-1,1),b:m.b?1:0,g:cl(m.g|0,0,6),c:m.c?1:0});   // g 0 = reverseif(c.q.length>12)c.q.shift();c.lastIn=Date.now();
+    c.q.push({q:m.q|0,f:cl(+m.f||0,-1,1),s:cl(+m.s||0,-1,1),b:m.b?1:0,g:cl(m.g|0,0,6),c:m.c?1:0});if(c.q.length>12)c.q.shift();c.lastIn=Date.now();   // g 0 = reverse
   }else if(m.t==='use'&&c.ready&&c.sheep)useItem(c.sheep,m.i|0);
   else if(m.t==='baa'&&c.ready&&c.sheep&&!c.sheep.dead&&Date.now()-c.lastBaa>900){c.lastBaa=Date.now();bcast({t:'baa',id:c.sheep.id})}
   else if(m.t==='skin'&&c.ready){const i=m.i|0;
