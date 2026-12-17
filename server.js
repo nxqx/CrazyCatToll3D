@@ -60,7 +60,7 @@ const srv=http.createServer((q,r)=>{
   const u=q.url.split('?')[0];
   if(u==='/status'){r.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store','Access-Control-Allow-Origin':'*'});return r.end(JSON.stringify(status()))}
   if(u==='/skins'){const p=new URLSearchParams(q.url.split('?')[1]||'');
-    r.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});return r.end(JSON.stringify({u:unlocked(cleanName(p.get('n')),okPirate(p.get('p')))}))}
+    r.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});const nm=cleanName(p.get('n')),ta=acct(nm);return r.end(JSON.stringify({u:unlocked(nm,okPirate(p.get('p'))||!!(ta&&ta.tok))}))}
   const n=FILES[u];if(!n)return r.writeHead(404).end('Not found');
   fs.readFile(path.join(DIR,n),(e,d)=>{
     if(e)return r.writeHead(404,{'Content-Type':'text/plain'}).end('Missing '+n+' (put it next to server.js)');
@@ -136,7 +136,6 @@ function genWorld(mp){
   }else{
     const used=new Set(),cell=(maxR,minR)=>{for(let k=0;k<200;k++){const a=rnd()*6.283,d=(minR||0)+rnd()*(maxR-(minR||0)),ix=Math.floor(Math.cos(a)*d/BC),iz=Math.floor(Math.sin(a)*d/BC),key=ix+','+iz;
       if(used.has(key)||(ix>=-2&&ix<2&&iz>=-2&&iz<2))continue;used.add(key);return[(ix+.5)*BC,(iz+.5)*BC]}return null};
-    for(let k=0;k<36;k++){const p=cell(700,20);if(p)w.ramps.push([p[0],p[1],f2(((rnd()*4)|0)*Math.PI/2),5.6,3.4,1])}
     for(let k=0;k<14;k++){const p=cell(600,15);if(p)w.pads.push([p[0],p[1],f2(((rnd()*4)|0)*Math.PI/2)])}
     for(let k=0;k<CHEST_N.back;k++){const p=cell(800,20);if(p)w.chests.push([p[0],p[1],0,0])}
   }
@@ -165,7 +164,8 @@ function addSheep(c){
   if(c){c.sheep=s;c.started=true;c.q=[];c.in=ZERO;send(c,{t:'you',id});sendInv(s)}
   sheep.push(s);return s;
 }
-function fillBots(){sheep=sheep.filter(s=>s.human);for(let i=BT[Math.min(sheep.length,7)];i>0;i--)addSheep(null);if(mode!=='classic')assignRoles();roster()}
+const BT_BACK=[2,2,1,0];                // backrooms: 1 player = 2 bots, 2 players = 1 bot, 3+ = none
+function fillBots(){sheep=sheep.filter(s=>s.human);const h=sheep.length;for(let i=W.br?BT_BACK[Math.min(h,3)]:BT[Math.min(h,7)];i>0;i--)addSheep(null);if(mode!=='classic')assignRoles();roster()}
 
 // ---------- vote: first the map (10 s), then the mode (10 s). Everyone voted = 2 s left ----------
 let vph=1,vMap=0;
@@ -269,7 +269,7 @@ function onMsg(c,m){
       if(!pwOk(a,pw)){if(++f.n>=5){f.n=0;f.t=now+60000}pwFails.set(c.ip,f);
         return deny(pw?'WRONG PASSWORD FOR "'+name+'".':'"'+name+'" HAS A PASSWORD. TYPE IT IN THE PASSWORD BOX.')}
       pwFails.delete(c.ip)}
-    c.name=name;c.ready=true;c.pirate=okPirate(m.p);c.lastIn=Date.now();
+    c.name=name;c.ready=true;c.pirate=okPirate(m.p)||!!(a&&a.tok);c.lastIn=Date.now();   // a token found in a chest is saved to the name for good
     if(pw&&!(a&&a.hash)){pwSet(name,pw);send(c,{t:'e',m:'PASSWORD SET - "'+name+'" IS NOW YOURS',big:1})}
     const u=unlocked(c.name,c.pirate),a2=acct(name),want=m.sk!==undefined&&m.sk!==null?m.sk|0:a2&&a2.sel!==undefined?a2.sel:0;
     c.sk=u.includes(want)?want:u.includes(a2&&a2.sel)?a2.sel:0;
@@ -364,8 +364,8 @@ function openChest(s,i){
       send(c,{t:'e',m:'NEW SKIN: '+SKINS[i].n+'! (B)',big:1});bcast({t:'e',m:s.name+' unlocked '+SKINS[i].n+'!'});
       console.log(new Date().toISOString()+'  '+c.name+' unlocked '+SKINS[i].n)}}
   if(c&&!c.pirate&&crypto.randomInt(TOKEN_ODDS)===0){
-    c.pirate=true;send(c,{t:'cfg',pirate:true,u:unlocked(c.name,true),sk:c.sk});send(c,{t:'tok',v:mkPirate()});
-    send(c,{t:'e',m:'PIRATESHOPACCESS TOKEN!!! ALL SKINS',big:1});bcast({t:'e',m:s.name+' found the PIRATESHOPACCESS TOKEN!'});
+    c.pirate=true;const ta=acct(c.name,true);if(ta){ta.tok=1;saveAcc()}                   // permanent: saved under the player name
+    send(c,{t:'cfg',pirate:true,u:unlocked(c.name,true),sk:c.sk});send(c,{t:'tok',v:mkPirate(),pw:!!(ta&&ta.hash)});bcast({t:'e',m:s.name+' found the PIRATESHOPACCESS TOKEN!'});
     console.log(new Date().toISOString()+'  PIRATESHOPACCESS token found by '+s.name);
   }
 }
@@ -574,7 +574,8 @@ const HELP=['Commands (<who> = player/bot name or the key from "list", e.g. Doll
   '  skin <name> <id|all>    unlock a skin for a player name (white black gold kart rc f599)',
   '  resetpw <name>          remove the password of an account (forgot it)',
   '  accounts                how many accounts are saved',
-  '  pirate <who> [on|off]   free nitro, gun and RPG + all skins (players only)'].join('\n');
+  '  pirate <who> [on|off]   free nitro, gun and RPG + all skins, only until they leave (players only)',
+  '  token <name> [off]      give / take the PERMANENT token (saved to the name, like finding it in a chest)'].join('\n');
 function target(q){
   if(!q)return{err:'Who? Use a name or a key from "list".'};
   const rows=adminList(),lq=q.toLowerCase();
@@ -595,7 +596,11 @@ function consoleCmd(line){
     const ids=w==='all'?SKINS.map((_,i)=>i).slice(1):[SKINS.findIndex(k=>k.id===w)];if(ids[0]<0)return'Skins: '+SKINS.map(k=>k.id).join(' ');
     ids.forEach(i=>unlock(n,i));clients.forEach(c=>{if(c.ready&&nkey(c.name)===nkey(n))send(c,{t:'cfg',pirate:c.pirate,u:unlocked(c.name,c.pirate),sk:c.sk})});return'Unlocked for '+n+'.'}
   if(cmd==='resetpw'){const ac=acct(cleanName(a[0]||''));if(!ac)return'No account called "'+(a[0]||'')+'".';if(!ac.hash)return ac.n+' has no password.';delete ac.hash;delete ac.salt;saveAcc();return'Password removed for '+ac.n+'.'}
-  if(cmd==='accounts'){const l=Object.values(ACC);return l.length+' accounts, '+l.filter(x=>x.hash).length+' with a password.'}
+  if(cmd==='accounts'){const l=Object.values(ACC);return l.length+' accounts, '+l.filter(x=>x.hash).length+' with a password, '+l.filter(x=>x.tok).length+' with the token.'}
+  if(cmd==='token'){const n=cleanName(a[0]||''),off=/^(off|0)$/i.test(a[1]||'');if(!n)return'Usage: token <name> [off]';
+    const ac=acct(n,!off);if(!ac)return'No account called "'+n+'".';if(off)delete ac.tok;else ac.tok=1;saveAcc();
+    clients.forEach(c=>{if(c.ready&&nkey(c.name)===nkey(n)){c.pirate=!off;send(c,{t:'cfg',pirate:c.pirate,u:unlocked(c.name,c.pirate),sk:c.sk});if(!off)send(c,{t:'tok',v:mkPirate(),pw:!!ac.hash})}});
+    return'Permanent token '+(off?'removed from ':'given to ')+n+'.'}
   if(!['kick','kill','revive','tp','god','freeze','big','speed','give','pirate'].includes(cmd))return'Unknown command "'+cmd+'". Type help.';
   const T=target(a[0]);if(T.err)return T.err;
   const r=T.row,id=r[0],flag=i=>{const v=(a[1]||'').toLowerCase();return v==='on'||v==='1'?1:v==='off'||v==='0'?0:(r[i]?0:1)};

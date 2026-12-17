@@ -6,7 +6,7 @@ const OPEN_V=30/3.6,           // chests open when hit head-on at 30 km/h or mor
   VMAX=21.3,                   // sheep top-speed setting (m/s): ~74 km/h after ~5 s of holding W
   CREEP=0.0046,                // after that: +1 km/h per 60 s
   PHYS=1.1,                    // hit / knockback strength (was 1.0 while testing guns + RPG)
-  GRAV=20,BC=7,BH=4.2;         // gravity, backrooms cell size (m), backrooms wall height (m)
+  GRAV=20,BC=11,BH=4.2;        // gravity, backrooms cell size (m) = corridor width, backrooms wall height (m)
 const cl=(v,a,b)=>Math.max(a,Math.min(b,v)),nrm=a=>Math.atan2(Math.sin(a),Math.cos(a));
 function segPt(x,z,f){const ex=f[2]-f[0],ez=f[3]-f[1],t=cl(((x-f[0])*ex+(z-f[1])*ez)/(ex*ex+ez*ez),0,1);return[f[0]+ex*t,f[1]+ez*t]}
 
@@ -15,14 +15,14 @@ const SKINS=[
   {id:'white',n:'WHITE SHEEP',t:0,spd:1,acc:1,brk:1,res:.6,r:1.1,m:1},
   {id:'black',n:'BLACK SHEEP',t:0,spd:1,acc:1,brk:1,res:.6,r:1.1,m:1},
   {id:'gold', n:'GOLD SHEEP', t:0,spd:1,acc:1,brk:1,res:.6,r:1.1,m:1},
-  {id:'kart', n:'GOKART',     t:1,spd:1.5,acc:2,brk:3,res:.85,r:1.3,m:1.3,idle:2200,red:13500,fire:1,vmax:160,ng:3},
+  {id:'kart', n:'GOKART',     t:1,spd:1.5,acc:2,brk:3,res:.72,r:1.3,m:1.3,idle:2200,red:13500,fire:1,vmax:160,ng:3},
   {id:'rc',   n:'RACECAR',    t:2,spd:2.4,acc:2.1,brk:3.3,res:.75,r:1.5,m:1.7,idle:4200,red:15500,fire:5,vmax:400,ng:6},   // open-wheel V10, faster than the 599
   {id:'f599', n:'599XX EVO',  t:2,spd:2,acc:1.7,brk:2.8,res:.7,r:1.5,m:2,idle:1000,red:9000,fire:6,vmax:340,ng:6}];          // V12
 const GT=[0,.25,.4,.55,.7,.85,1],GA=[0,1.45,1.25,1.08,.93,.8,.7];   // car gears: top speed share, pull
 const GTK=[0,.45,.75,1],GAK=[0,1.4,1.12,.9];                       // gokart: 3 gears
 const skOf=s=>SKINS[s.sk|0]||SKINS[0];
 const gears=K=>K.t===1?{n:3,T:GTK,A:GAK}:{n:6,T:GT,A:GA};
-const tipK=s=>(1-skOf(s).res)/.4;                                 // sheep = 1, car = .75, gokart = .375
+const tipK=s=>(1-skOf(s).res)/.4;                                 // sheep = 1, car = .75, gokart = .7
 function autoGear(s){const K=skOf(s),G=gears(K),v=Math.hypot(s.vx,s.vz),top=VMAX*K.spd*(s.spd||1)*(s.mspd||1);
   for(let g=1;g<G.n;g++)if(v<top*G.T[g]*.9)return g;return G.n}
 // clutch in: the engine revs freely with the throttle

@@ -7,7 +7,14 @@ CrazyCattle but multiplayer
   A name that is already in the game can't be used twice. Forgot a password? Server console: `resetpw <name>`.
 - **Vote**: first the map (10 s), then the mode (10 s). Once everyone voted it jumps to 2 s. Backrooms = CLASSIC or TAG only.
 - **BOMB TAG**: one bomb, 60 s fuse. When it goes off the holder gets +1 BOOM and is out for 10 s, then respawns. Fewest booms wins.
-- **Backrooms**: everyone drives a (black) gokart, whatever skin they picked.
+- **Backrooms**: everyone drives a (black) gokart, whatever skin they picked. Wider corridors (11 m), no ramps.
+  Bots: 1 player = 2 bots, 2 players = 1 bot, 3+ players = no bots (other maps unchanged).
+- **PIRATESHOPACCESS token** found in a chest is **permanent**, saved to your name (big reveal animation). The admin `pirate` toggle stays temporary.
+  Server console: `token <name> [off]` gives / takes the permanent one.
+- **Engines**: flywheel (revs build up and drop over ~1 s, no instant redline), bang rev limiter (racecar 120 per minute, 599 faster, gokart fastest),
+  lower gokart / 599 sound, turbo whistle + blow-off on the racecar. Racecar and gokart are bare tube frames, no panels.
+- Gokarts are easier to tip over (tip resistance .72) and other players are solid on your own screen too (no more driving through / over them).
+- Phones: rev counter + speedometer at the bottom, between the buttons.
 - **Cars**: MX5 replaced by the **RACECAR** (open wheel, faster than the 599). The 599 is now the **599XX EVO**.
   Manual gearbox: cars R + 6 gears, gokart R + 3 gears (**E** up, **Q** down, R is below 1st). **C** or **K** = clutch (no drive, engine revs free).
   In cars and the gokart **S only brakes**; to back up, shift into R and press **W**. Sheep still walk backwards with S.
@@ -26,7 +33,7 @@ CrazyCattle but multiplayer
 - Tipping over never kills you in the tag modes (you just get back up after 1 s).
 - **Skins** (B, also on the title screen and during the vote): white / black / gold sheep, gokart, racecar, 599XX EVO.
   The PIRATESHOPACCESS token unlocks all. Change skin until 20 s after GO.
-- Gokart: speed 1.5, accel 2, brake 3, tip resistance .85. 599XX EVO: speed 2, accel 1.7, brake 2.8, resistance .7.
+- Gokart: speed 1.5, accel 2, brake 3, tip resistance .72. 599XX EVO: speed 2, accel 1.7, brake 2.8, resistance .7.
   Racecar: speed 2.4, accel 2.1, brake 3.3, resistance .75. Sheep: 1 / 1 / 1, .6.
 - Ramps on every map. Fences only stop you when you are on the ground.
 - RPG smashes fences and backrooms walls (not the outer fence / wall).
